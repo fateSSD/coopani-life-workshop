@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T15:31:21.599Z",
+  "generatedAt": "2026-12-06T15:32:06.643Z",
   "packs": [
     {
       "modId": "sample_chengdu_pack",
@@ -27,7 +27,7 @@
       "sizeBytes": 3826,
       "sha256": "e50ef52bfb4a45582f234f48e9e69cf55754738415828283b10e03093e94e3c0",
       "downloadUrl": "https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/dist/sample_chengdu_pack-1.0.0.zip",
-      "updatedAt": "2026-12-06T15:31:21.598Z"
+      "updatedAt": "2026-12-06T15:32:06.641Z"
     }
   ]
 }

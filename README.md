@@ -1,65 +1,91 @@
-# coopani-life-workshop
+# 模拟鱼生 · 创意工坊（`coopani-life-workshop`）
 
-「模拟鱼生」(coopani-world-life) 创意工坊的**在线索引仓**。
+欢迎来到 **Coopani 模拟鱼生（`coopani-world-life` v2.2.0+）** 社区风物工坊！
 
-面板「扩展 → 创意工坊 → 工坊市场」点击刷新时，请求的就是这里的 `catalog.json`（默认地址）：
+这里的所有风物包均为 **纯 JSON + 图片** 的零代码数据包：
+- **+0 额外 Token**：不注册新工具、不增加静态提示词开销，装 10 个包也不费额外 Token；
+- **零代码风险**：严禁包含任何脚本或可执行文件，校验器全自动把关；
+- **随时勾选与卸载**：在扩展面板 `扩展 → 创意工坊` 一键安装、启用或停用，停用正在居住的工坊城市会自动平滑迁回默认主城（兰州），绝不坏档。
 
+---
+
+## 一、10 分钟做出你的第一份风物包
+
+### 第 1 步：照着范例建目录
+直接复制本仓库里的 `packs/sample_chengdu_pack/`，把文件夹改成你自己的英文 ID（仅限小写字母、数字、下划线或短横线，2–40 位，且**必须与 `manifest.json` 里的 `modId` 完全一致**）：
+
+```text
+packs/my_city_pack/
+├─ manifest.json      # 必填：风物包名片
+├─ cities.json        # 可选：新增主城、街道与城市特产（最多 3 城）
+├─ jobs.json          # 可选：新增城市特色或通用职业（最多 16 个）
+├─ recipes.json       # 可选：新增私房菜谱与七大工坊配方（最多 30 条）
+├─ furniture.json     # 可选：新增五分区家具/家电/装饰（最多 20 件）
+├─ photos.json        # 可选：新增照片块与背面手记（最多 30 张）
+└─ assets/            # 可选：照片或配图（仅限 png/jpg/webp，单张 ≤ 2MB）
 ```
-https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/catalog.json
-```
 
-## 目录
+> 只需保留你想写的文件即可！比如你只想分享 5 道私房菜，放 `manifest.json` + `recipes.json` 两份文件就够了。
 
-| 路径 | 内容 |
-|---|---|
-| `catalog.json` | 市场索引：每个风物包的元数据、大小、sha256、下载地址 |
-| `packs/<modId>-<version>.zip` | 风物包本体（zip 平铺，`manifest.json` 在根） |
-
-## catalog.json 结构
+### 第 2 步：填写 `manifest.json`
 
 ```json
 {
-  "schemaVersion": 1,
-  "generatedAt": "2026-12-06T15:20:00.000Z",
-  "packs": [
-    {
-      "modId": "sample_chengdu_pack",
-      "name": "锦城茶馆风物包",
-      "version": "1.0.0",
-      "author": "fateSSD",
-      "description": "……",
-      "minCoreVersion": "2.1.13",
-      "tags": ["city", "job", "recipe", "furniture", "photo"],
-      "summary": { "cities": 1, "jobs": 2, "recipes": 2, "furniture": 2, "photos": 1 },
-      "sizeBytes": 3826,
-      "sha256": "af1a80…",
-      "downloadUrl": "https://raw.githubusercontent.com/…/packs/xxx.zip",
-      "updatedAt": "2026-12-06T15:20:00.000Z"
-    }
-  ]
+  "schemaVersion": 2,
+  "modId": "my_city_pack",
+  "name": "我的城市风物包",
+  "version": "1.0.0",
+  "author": "你的昵称",
+  "description": "一句话介绍你的风物包收录了什么。",
+  "minCoreVersion": "2.2.0",
+  "tags": ["city", "job", "recipe", "furniture", "photo"],
+  "tokenImpact": 0
 }
 ```
 
-客户端侧约束（`src/workshop.ts` 实际校验的）：
+### 第 3 步：遵守 5 条硬护栏（校验器会自动把关）
 
-- `modId` 必须匹配 `MOD_ID_RE`，`name` / `version` / `downloadUrl` 不能为空
-- `downloadUrl` 必须 **https**、不带内嵌凭据、不指向内网/回环；否则该条被静默丢弃
-- `sha256` 用于下载后校验，对不上会拒绝安装
-- 索引本身超过 2 MB 会被截断拒收
+1. **文件白名单**：包内只允许 `.json / .png / .jpg / .jpeg / .webp / .md`，整包解压不超过 `20 MB`、文件总数不超过 `120` 个，出现任何 `.js / .mjs / .ts / .ps1 / .exe` 会被整包拦截。
+2. **经济与数值防膨胀**：
+   * 菜谱/工坊售价上限 `<= min(260, 原料与垫资成本总和 × 2.6)`，严禁零原料零垫资高价刷钱；
+   * 单次正向情绪总增量 `<= +10`，单道菜饱腹度 `<= +45`，**严禁无脑直接回精力**；
+   * 职业日薪 `30–420` 元（无证书/低门槛上限 `160` 元），垫资与家具全走自有资金 `ownCash`；
+   * 家具被动叠加自动受底座全局合并上限封顶，绝不会破坏游戏平衡。
+3. **世界观护栏**：
+   * 不能顶替内置主城 ID（如 `lanzhou`、`beijing`）；
+   * 植物/农牧植栽类条目严禁出现「鱼、虾、蟹、贝、蚌」字面；
+   * 照片块的 `storyText` 写清楚你想让大肥鱼知道的文字细节（她只能读文字，看不到像素）。
 
-## 打包要求
+### 第 4 步：本地一键自检
 
-zip 必须**平铺**（`manifest.json` 直接位于根，不要套一层目录），字段校验见 `coopani-world-life` 的 `src/workshop-schema.ts`。
+需要 Node.js 22+（无需 `npm install`），在仓库根目录运行：
 
-生成方式（推荐用官方辅助函数，保证布局一致）：
-
-```js
-import { createZipBuffer } from 'coopani-world-life/src/workshop-schema.ts';
+```bash
+node scripts/verify-pack.mjs packs/my_city_pack
 ```
 
-## 新增一个风物包的步骤
+* 看到 `status: ok`（退出码 `0`）就可以打包分享或提交工坊；
+* 若出现 `warn`，代表部分超标数值会被底座自动折算，建议按提示微调后再提交；
+* 若出现 `error`，按报错行修完再跑一次。
 
-1. 把包内容放进某目录（`manifest.json` + 五类 JSON + 可选 `assets/`）
-2. 用 `createZipBuffer` 打包，产物放到 `packs/<modId>-<version>.zip`
-3. 算 `sha256` 与 `sizeBytes`，在 `catalog.json` 的 `packs` 里追加一条
-4. 提交并推送；客户端**下一次点刷新**即生效（有本地缓存，不会自动拉）
+---
+
+## 二、两种分享方式
+
+### 方式 A：提交到在线「工坊市场」（所有玩家一键下载）
+
+1. Fork 本仓库，把你的风物包文件夹放到 `packs/{modId}/` 下；
+2. 提一个 Pull Request 到 `main` 分支；
+3. GitHub Actions 会自动运行 `verify-pack.mjs` 复检，全绿合入后会自动打包进 `dist/` 并刷新 `catalog.json`，所有玩家在面板点一下「刷新」就能看到并一键安装！
+
+### 方式 B：打包 `.zip` 在群里直接传给朋友
+
+把你风物包目录里的文件直接打成一个 `.zip` 发给群友，群友打开模拟鱼生面板 → **`扩展 → 创意工坊`** → 点 **「导入本地 `.zip`」** 即可完成安全校验与原子安装。
+
+---
+
+## 三、玩家如何安装与管理
+
+1. 将 `coopani-world-life` 升级至 **`v2.2.0`** 或以上并重启 Coopanion；
+2. 打开面板 **`扩展 → 创意工坊`**；
+3. 切到 **「工坊市场」** 挑选喜欢的风物包点「安装」，或在 **「已装风物包」** 里随时勾选启用/停用、查看三色状态灯与护栏提示。

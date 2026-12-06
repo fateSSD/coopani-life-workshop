@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T15:15:04.364Z",
+  "generatedAt": "2026-12-06T15:31:21.599Z",
   "packs": [
     {
       "modId": "sample_chengdu_pack",
@@ -16,6 +16,7 @@
         "furniture",
         "photo"
       ],
+      "tokenImpact": 0,
       "summary": {
         "cities": 1,
         "jobs": 2,
@@ -24,9 +25,9 @@
         "photos": 1
       },
       "sizeBytes": 3826,
-      "sha256": "af1a80440991cecdfbd848d38765c98c20a68c57bc1d475f98d1e841cc5325f9",
-      "downloadUrl": "https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/packs/sample_chengdu_pack-1.0.0.zip",
-      "updatedAt": "2026-12-06T15:15:04.365Z"
+      "sha256": "e50ef52bfb4a45582f234f48e9e69cf55754738415828283b10e03093e94e3c0",
+      "downloadUrl": "https://raw.githubusercontent.com/fateSSD/coopani-life-workshop/main/dist/sample_chengdu_pack-1.0.0.zip",
+      "updatedAt": "2026-12-06T15:31:21.598Z"
     }
   ]
 }

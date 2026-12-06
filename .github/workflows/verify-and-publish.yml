@@ -1,0 +1,67 @@
+name: Verify & Build Workshop Catalog
+
+on:
+  pull_request:
+    paths:
+      - 'packs/**'
+      - 'scripts/**'
+      - 'src/**'
+  push:
+    branches: ['main']
+    paths:
+      - 'packs/**'
+      - 'scripts/**'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workshop-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18'
+
+      - name: Verify all packs (strict zero-code whitelist, modId match & catalog build check)
+        run: |
+          for dir in packs/*/; do
+            [ -d "$dir" ] || continue
+            mod_name="$(basename "$dir")"
+            echo "Checking $dir (expected modId=$mod_name)"
+            node scripts/verify-pack.mjs "$dir" --expected-mod-id "$mod_name"
+          done
+          node scripts/build-catalog.mjs
+          for z in dist/*.zip; do
+            [ -f "$z" ] || continue
+            node scripts/verify-pack.mjs "$z"
+          done
+
+  publish-catalog:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18'
+
+      - name: Build pack zips and catalog.json
+        run: node scripts/build-catalog.mjs
+
+      - name: Commit updated dist & catalog.json
+        run: |
+          git config user.name "workshop-bot"
+          git config user.email "workshop-bot@users.noreply.github.com"
+          git add catalog.json dist/
+          git diff --cached --quiet || git commit -m "chore(workshop): rebuild catalog.json"
+          git push

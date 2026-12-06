@@ -1,0 +1,593 @@
+/**
+ * 职业表。
+ *
+ * ## 为什么要有这张表
+ *
+ * 2026-11-15 Mr.Q：「每个职业获得工资应该不同才对，包括职业的执业资格，
+ * 经验要求越多的工资越高。」
+ *
+ * 在那之前只有一格 `job.daily = 120`，硬编码，干什么是她随口说的一句话 ——
+ * 「搬货」和「会计」拿一样的钱，那「职业」这个词就不成立。
+ *
+ * ## 分档的判据是「攒钱的速度」，不是「体面」
+ *
+ * 城中村一天要 60 块（三顿 45 + 房租 15），老小区押金 2400。所以四档的差别
+ * 不是「能不能活」——零工也活得下去，差别是**多久能搬到更好的地方**：
+ *
+ * | 档 | 日薪 | 城中村净剩 | 攒 2400 要 |
+ * |---|---|---|---|
+ * | 零工 | 100–120 | 40–60 | 40–60 天 |
+ * | 熟练 | 165–195 | 105–135 | 18–23 天 |
+ * | 有证 | 260–310 | 200–250 | 10–12 天 |
+ * | 专业 | 380–450 | 320–390 | 6–8 天 |
+ *
+ * ## 高薪有代价（Mr.Q 选的第 2 条，2026-11-15）
+ *
+ * 光涨工资而物价不动，「攒钱搬家」这条线两周就走完了，之后钱对她没有意义。
+ * 所以档位越高，这一天占得越满：精力掉得更多、没力气玩、**而且一整天不在家**
+ * （社交按档扣）。钱多了别的会少，这才是一个要做的取舍。
+ *
+ * 数字都用整数：浮点数落盘会产生 43.00000000000001 这种垃圾，面板上也难看。
+ */
+
+import type { JobDomain, SkillDomain } from './town-life.ts';
+import type { KnowledgeDomain } from './knowledge.ts';
+export type { JobDomain, SkillDomain };
+
+/** 一档比一档贵，也一档比一档累。 */
+export type JobTier = 'odd' | 'skilled' | 'certified' | 'professional';
+
+export const TIER_LABEL: Record<JobTier, string> = {
+  odd: '零工',
+  skilled: '熟练工',
+  certified: '有证',
+  professional: '专业',
+};
+
+export type JobPlace = 'home' | 'anywhere' | 'destination';
+
+export interface JobDef {
+  id: string;
+  /** 她在话里怎么说这件事。也是 `life_work` 认的第二个名字。 */
+  name: string;
+  tier: JobTier;
+  /** 所属八大领域之一（烹饪/影像/文字/手作/体力/交际/办事/驾驶）。 */
+  domain: SkillDomain;
+  /** 顶一天给多少。 */
+  pay: number;
+  /** 要哪张证。没有就是不要证。 */
+  cert?: string;
+  /** 要什么设备或轻载具（如 ebike / folding_bike / camera / computer）。 */
+  equip?: string;
+  /** 要出过多少天工才有资格。0 = 不要求。 */
+  days?: number;
+  /** 在哪儿能干：只在兰州家这边、随身带着走、还是外地也能接的短活。 */
+  place: JobPlace;
+  /** 材料/出车前垫付成本（元）。干完再结，不够垫付接不了。 */
+  materialCost?: number;
+  /** 是否走 G 类「连续接单时段制」shift。 */
+  shift?: boolean;
+  /** 是否按五档完成度浮动定价（可能做砸亏材料钱，也可能做漂亮超额赚）。 */
+  hasVariance?: boolean;
+  /** 干完这一班需要多少分钟。 */
+  minutes: number;
+  /** 这一班干完的总代价（在工作期间按分钟分摊扣减；社交与娱乐暂停日常衰减）。 */
+  load: { energy: number; clean: number; fun: number; social: number; food: number; know: number };
+  /** 城市限定列表（例如 ['兰州'] 或 ['北京']）。 */
+  cities?: readonly string[];
+  /** 覆盖档位默认 load 中的单项身心消耗。 */
+  loadOverride?: Partial<JobDef['load']>;
+  /** 体力活完工后体能微增（如 0.2）。 */
+  fitnessGain?: number;
+  /** 同日连做同类型工种疲劳提示标签。 */
+  streakTag?: 'labor' | 'social' | 'focus';
+  /** 创意工坊包归属标记与学识门槛 / 自定义周期奖。 */
+  modId?: string;
+  nsId?: string;
+  knowledgeReq?: Partial<Record<KnowledgeDomain, number>>;
+  customCycleBonus?: JobCycleBonusSpec;
+}
+
+/*
+ * 一天的代价，四档各一版。
+ *
+ * 零工沿用老数字（−34 / −16 / −10 / 0）—— 那是 2026-11-15 之前的表现，不改它，
+ * 老存档里的体感就不会突然变。
+ */
+/**
+ * 一天的代价，按档分。
+ *
+ * `know`（涨多少见识）**跟着档位走** —— 越高级的活，一天里接触到的判断越多：
+ * 搬货搬一年还是搬货；带病人、算账、教课，干一天长一天的见识。
+ * 数值压得比读书低（读书一次 6）：**专心学永远比边干边学快**，
+ * 否则「读书」这条路就成了多余的。
+ */
+const DEFAULT_MINUTES: Record<JobTier, number> = {
+  odd: 240,          // 4 小时
+  skilled: 300,      // 5 小时
+  certified: 360,    // 6 小时
+  professional: 420, // 7 小时
+};
+
+const LOAD: Record<JobTier, JobDef['load']> = {
+  odd: { energy: 34, clean: 17, fun: 5, social: 0, food: 19, know: 0 },
+  skilled: { energy: 38, clean: 20, fun: 6, social: 0, food: 22, know: 0.5 },
+  certified: { energy: 42, clean: 22, fun: 6, social: 0, food: 25, know: 1 },
+  professional: { energy: 46, clean: 24, fun: 6, social: 0, food: 28, know: 1.5 },
+};
+
+const def = (
+  id: string,
+  name: string,
+  tier: JobTier,
+  pay: number,
+  domain: SkillDomain,
+  extra: Partial<Pick<JobDef, 'cert' | 'equip' | 'days' | 'place' | 'materialCost' | 'minutes' | 'shift' | 'hasVariance' | 'cities' | 'loadOverride' | 'fitnessGain' | 'streakTag'>> = {},
+): JobDef => ({
+  id,
+  name,
+  tier,
+  domain,
+  pay,
+  place: 'home',
+  minutes: DEFAULT_MINUTES[tier],
+  load: extra.loadOverride ? { ...LOAD[tier], ...extra.loadOverride } : LOAD[tier],
+  ...extra,
+});
+
+/**
+ * 69 项职业（含轻载具跑单、医疗康复、通用农牧工坊与兰州/北京城市限定），四档 + 三档地点 + 城市限定过滤。
+ *
+ * 城规有一条是「鱼不吃鱼」：没有渔业、没有鱼市、没有屠宰。
+ * 加任何职业之前先拿这一条判一次。
+ */
+export const JOBS: readonly JobDef[] = [
+  // 零工：谁都能干，说走就走（3~4 小时，100–120 元）
+  def('porter', '搬货', 'odd', 112, 'labor', { place: 'anywhere', minutes: 240, streakTag: 'labor' }),
+  def('shopkeeper', '看店', 'odd', 105, 'social', { place: 'home', minutes: 240, streakTag: 'social' }),
+  def('waiter', '端盘子', 'odd', 110, 'social', { place: 'destination', minutes: 240, streakTag: 'social' }),
+  def('delivery', '送外卖', 'odd', 120, 'driving', { place: 'home', materialCost: 8, minutes: 210, streakTag: 'labor' }),
+  def('flyer', '发传单', 'odd', 100, 'labor', { place: 'home', minutes: 180, streakTag: 'labor' }),
+  def('street_photo', '街拍明信片', 'odd', 115, 'photo', { place: 'anywhere', materialCost: 8, minutes: 210, hasVariance: true, streakTag: 'focus' }),
+  def('menu_copy', '小店菜单手抄', 'odd', 108, 'writing', { place: 'home', materialCost: 4, minutes: 210, streakTag: 'focus' }),
+  def('book_sorter', '图书馆理书员', 'odd', 106, 'admin', { place: 'anywhere', minutes: 210, streakTag: 'focus' }),
+  def('tea_barista_helper', '茶饮店打下手', 'odd', 112, 'cooking', { place: 'destination', minutes: 210, streakTag: 'social' }),
+  def('gift_wrapper', '花店扎束包装', 'odd', 104, 'craft', { place: 'destination', minutes: 210, hasVariance: true, streakTag: 'focus' }),
+  def('pharmacy_clerk', '药房配货抓药', 'odd', 108, 'admin', { place: 'home', minutes: 210, streakTag: 'focus' }),
+  def('orchard_picker', '果园采摘帮工', 'odd', 114, 'labor', { place: 'home', minutes: 210, fitnessGain: 0.2, streakTag: 'labor', loadOverride: { clean: 22 } }),
+  def('lz_teahouse_boy', '黄河边茶摊帮手', 'odd', 112, 'social', { place: 'home', cities: ['兰州'], minutes: 210, streakTag: 'social' }),
+  def('bj_alley_bookstore', '胡同旧书摊理书员', 'odd', 114, 'admin', { place: 'destination', cities: ['北京'], minutes: 210, streakTag: 'focus', loadOverride: { clean: 12, know: 0.5 } }),
+  def('bj_pastry_packer', '老味点心铺装盒工', 'odd', 110, 'craft', { place: 'destination', cities: ['北京'], minutes: 210, streakTag: 'focus', loadOverride: { clean: 13 } }),
+
+  // 熟练工：干满一个月或凭轻载具/基础证上路（4~5 小时，165–195 元）
+  def('kitchen', '后厨帮工', 'skilled', 175, 'cooking', { days: 30, place: 'destination', minutes: 300, hasVariance: true, streakTag: 'labor' }),
+  def('renovation', '装修队小工', 'skilled', 192, 'craft', { days: 30, place: 'home', minutes: 300, hasVariance: true, streakTag: 'labor' }),
+  def('errand', '跑腿代办', 'skilled', 165, 'admin', { days: 30, place: 'home', materialCost: 10, minutes: 270, hasVariance: true, streakTag: 'labor' }),
+  def('stall', '早市摆摊', 'skilled', 185, 'cooking', { days: 30, place: 'home', materialCost: 25, minutes: 270, hasVariance: true, streakTag: 'social' }),
+  def('rider_delivery', '跑平台送外卖', 'skilled', 172, 'driving', { cert: '健康证', equip: 'ebike', place: 'home', materialCost: 8, minutes: 240, shift: true, hasVariance: true, streakTag: 'labor' }),
+  def('courier_ebike', '片区送快递', 'skilled', 195, 'driving', { equip: 'ebike', place: 'home', materialCost: 10, minutes: 240, shift: true, hasVariance: true, streakTag: 'labor' }),
+  def('darkroom_print', '暗房胶片冲印', 'skilled', 190, 'photo', { equip: 'camera', place: 'home', materialCost: 12, minutes: 300, hasVariance: true, streakTag: 'focus' }),
+  def('local_notes', '风物随笔撰稿', 'skilled', 186, 'writing', { equip: 'computer', place: 'anywhere', materialCost: 8, minutes: 270, hasVariance: true, streakTag: 'focus' }),
+  def('linen_embroidery', '亚麻刺绣手作', 'skilled', 188, 'craft', { equip: 'sewing', place: 'home', materialCost: 10, minutes: 300, hasVariance: true, streakTag: 'focus' }),
+  def('greenhouse_helper', '温室育苗工', 'skilled', 178, 'labor', { days: 30, place: 'home', materialCost: 6, minutes: 270, hasVariance: true, streakTag: 'labor' }),
+  def('parcel_station', '驿站分拣登记', 'skilled', 168, 'admin', { days: 30, place: 'home', materialCost: 6, minutes: 270, streakTag: 'focus' }),
+  def('homestay_host', '民宿前台管家', 'skilled', 182, 'social', { days: 30, place: 'destination', minutes: 300, hasVariance: true, streakTag: 'social' }),
+  def('clinic_assistant', '社区诊所分诊助理', 'skilled', 180, 'social', { cert: '健康证', place: 'home', minutes: 270, streakTag: 'social' }),
+  def('book_restorer', '旧书铺修书工', 'skilled', 188, 'craft', { days: 30, place: 'home', materialCost: 14, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 34, clean: 12, social: 4, know: 1 } }),
+  def('apiary_helper', '塘畔蜂场帮手', 'skilled', 184, 'labor', { days: 30, place: 'home', materialCost: 10, minutes: 270, hasVariance: true, fitnessGain: 0.2, streakTag: 'labor' }),
+  def('lz_noodle_puller', '牛肉面馆拉面学徒', 'skilled', 188, 'cooking', { days: 30, place: 'home', cities: ['兰州'], materialCost: 6, minutes: 270, hasVariance: true, fitnessGain: 0.2, streakTag: 'labor' }),
+  def('lz_lily_sorter', '兰州百合干分拣员', 'skilled', 178, 'labor', { days: 30, place: 'home', cities: ['兰州'], minutes: 270, streakTag: 'focus', loadOverride: { clean: 14 } }),
+  def('bj_hutong_walk', '胡同Citywalk领队', 'skilled', 190, 'social', { days: 30, place: 'destination', cities: ['北京'], materialCost: 10, minutes: 270, hasVariance: true, streakTag: 'social', loadOverride: { know: 1 } }),
+  def('bj_clay_artisan', '泥塑兔儿爷彩绘工', 'skilled', 192, 'craft', { days: 30, place: 'destination', cities: ['北京'], materialCost: 14, minutes: 300, hasVariance: true, streakTag: 'focus', loadOverride: { clean: 16, social: 4 } }),
+
+  // 有证：一天的钱够吃住几天，但证与装备要一笔投入（4~6 小时，260–310 元）
+  def('caregiver', '护工', 'certified', 260, 'social', { cert: '护工证', place: 'home', materialCost: 8, minutes: 360, streakTag: 'social' }),
+  def('driver', '网约车司机', 'certified', 295, 'driving', { cert: '驾照', place: 'home', materialCost: 45, minutes: 360, shift: true, hasVariance: true, streakTag: 'focus' }),
+  def('designated_driver', '夜间代驾', 'certified', 280, 'driving', { cert: '驾照', equip: 'folding_bike', place: 'home', materialCost: 12, minutes: 240, shift: true, hasVariance: true, streakTag: 'focus' }),
+  def('cook', '厨师', 'certified', 310, 'cooking', { cert: '厨师证', place: 'destination', minutes: 360, hasVariance: true, streakTag: 'labor' }),
+  def('electrician', '电工', 'certified', 278, 'craft', { cert: '电工证', place: 'home', materialCost: 15, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('arch_photo', '古建采风跟拍', 'certified', 300, 'photo', { cert: '摄影证', equip: 'camera', place: 'anywhere', materialCost: 18, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('magazine_feature', '城市特约撰稿', 'certified', 286, 'writing', { equip: 'computer', days: 30, place: 'anywhere', materialCost: 14, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('custom_tailor', '成衣裁缝定制', 'certified', 302, 'craft', { equip: 'sewing', days: 30, place: 'home', materialCost: 18, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('bakery_assistant', '暖炉烘焙点心师', 'certified', 282, 'cooking', { cert: '健康证', equip: 'oven', place: 'home', materialCost: 16, minutes: 330, hasVariance: true, streakTag: 'focus' }),
+  def('garden_trimmer', '社区园艺修剪师', 'certified', 288, 'labor', { cert: '园艺花艺证', equip: 'garden_kit', place: 'home', materialCost: 16, minutes: 330, hasVariance: true, streakTag: 'labor' }),
+  def('archivist', '档案整理专员', 'certified', 276, 'admin', { equip: 'computer', days: 30, place: 'anywhere', minutes: 330, hasVariance: true, streakTag: 'focus' }),
+  def('handbrew_barista', '手冲咖啡茶艺师', 'certified', 292, 'cooking', { cert: '茶艺咖啡证', equip: 'coffee_kit', place: 'anywhere', materialCost: 14, minutes: 330, hasVariance: true, streakTag: 'social' }),
+  def('local_guide', '城市文化讲解导游', 'certified', 298, 'social', { cert: '导游证', place: 'destination', materialCost: 15, minutes: 360, hasVariance: true, streakTag: 'social' }),
+  def('aerial_landscape', '景区风光跟拍师', 'certified', 305, 'photo', { cert: '摄影证', equip: 'camera', place: 'destination', materialCost: 20, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('rehab_therapist', '社区理疗康复师', 'certified', 295, 'social', { cert: '护工证', place: 'home', materialCost: 18, minutes: 360, hasVariance: true, streakTag: 'social' }),
+  def('tea_sommelier', '花果茶调香师', 'certified', 296, 'cooking', { cert: '茶艺咖啡证', equip: 'coffee_kit', place: 'anywhere', materialCost: 22, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { clean: 16 } }),
+  def('wool_artisan', '绒线织造手作人', 'certified', 294, 'craft', { equip: 'sewing', days: 30, place: 'home', materialCost: 24, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 14, social: 4 } }),
+  def('lz_gourd_carver', '河岸刻葫芦手作人', 'certified', 296, 'craft', { days: 30, place: 'home', cities: ['兰州'], materialCost: 20, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 14, social: 4, know: 1.5 } }),
+  def('lz_river_docent', '黄河风情带讲解员', 'certified', 302, 'social', { cert: '导游证', place: 'destination', cities: ['兰州'], materialCost: 12, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { know: 1.5 } }),
+  def('bj_axis_photo', '中轴线古建约拍摄影师', 'certified', 308, 'photo', { cert: '摄影证', equip: 'camera', place: 'destination', cities: ['北京'], materialCost: 22, minutes: 360, hasVariance: true, streakTag: 'focus' }),
+  def('bj_courtyard_docent', '博物馆与古建特约讲解', 'certified', 305, 'social', { cert: '导游证', place: 'destination', cities: ['北京'], materialCost: 15, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { clean: 16, know: 1.5 } }),
+  def('light_plane_pilot', '小飞机驾驶员', 'certified', 345, 'driving', { cert: '私用飞行执照', place: 'home', materialCost: 35, minutes: 360, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 40, clean: 16, fun: 12, social: 6, food: 18, know: 1.5 } }),
+  def('sightseeing_pilot', '低空观光飞行员', 'certified', 360, 'driving', { cert: '私用飞行执照', place: 'destination', materialCost: 38, minutes: 360, hasVariance: true, streakTag: 'social', loadOverride: { energy: 40, clean: 16, fun: 10, social: 4, food: 18, know: 1.5 } }),
+  def('agri_crop_pilot', '通航农林植保飞行员', 'certified', 355, 'driving', { cert: '私用飞行执照', days: 15, place: 'home', materialCost: 30, minutes: 360, hasVariance: true, fitnessGain: 0.2, streakTag: 'focus', loadOverride: { energy: 42, clean: 20, fun: 14, social: 8, food: 18, know: 1.5 } }),
+
+  // 专业：证 + 经验，两个都要（7~8 小时，380–450 元）
+  def('nurse', '社区护士', 'professional', 430, 'social', { cert: '护士执业证', days: 30, place: 'home', materialCost: 15, minutes: 480, hasVariance: true, streakTag: 'social' }),
+  def('teacher', '小学代课老师', 'professional', 410, 'writing', { cert: '教师资格证', days: 30, place: 'home', materialCost: 14, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('accountant', '会计', 'professional', 445, 'admin', { cert: '会计证', days: 30, place: 'anywhere', materialCost: 12, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('socialworker', '社区社工', 'professional', 380, 'social', { cert: '社工证', days: 30, place: 'home', materialCost: 12, minutes: 420, hasVariance: true, streakTag: 'social' }),
+  def('photo_column', '纪实摄影专栏', 'professional', 420, 'photo', { cert: '摄影证', equip: 'camera', days: 30, place: 'anywhere', materialCost: 24, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('landscape_chief', '生态林园养护主管', 'professional', 396, 'labor', { cert: '园艺花艺证', days: 30, place: 'home', materialCost: 24, minutes: 420, hasVariance: true, streakTag: 'labor' }),
+  def('pastry_chef', '私房研发点心主厨', 'professional', 440, 'cooking', { cert: '厨师证', equip: 'oven', days: 30, place: 'home', materialCost: 22, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('pottery_master', '陶艺木作主理人', 'professional', 415, 'craft', { days: 30, place: 'home', materialCost: 20, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('charter_captain', '城际定制包车司导', 'professional', 425, 'driving', { cert: '驾照', days: 30, place: 'anywhere', materialCost: 40, minutes: 420, shift: true, hasVariance: true, streakTag: 'focus' }),
+  def('travel_editor', '旅行杂志专栏主编', 'professional', 405, 'writing', { equip: 'computer', days: 30, place: 'anywhere', materialCost: 18, minutes: 420, hasVariance: true, streakTag: 'focus' }),
+  def('community_doctor', '社区全科医生', 'professional', 450, 'social', { cert: '执业医师证', days: 30, place: 'home', materialCost: 20, minutes: 450, hasVariance: true, streakTag: 'social' }),
+  def('agro_advisor', '农牧生态技术顾问', 'professional', 425, 'labor', { cert: '园艺花艺证', days: 30, place: 'home', materialCost: 28, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { know: 2 } }),
+  def('lz_noodle_master', '老巷面馆掌勺师傅', 'professional', 435, 'cooking', { cert: '厨师证', days: 30, place: 'home', cities: ['兰州'], materialCost: 18, minutes: 420, hasVariance: true, streakTag: 'labor' }),
+  def('bj_book_conservator', '古籍文献修复师', 'professional', 442, 'writing', { equip: 'computer', days: 30, place: 'destination', cities: ['北京'], materialCost: 26, minutes: 420, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 41, clean: 15, social: 6, know: 2 } }),
+  def('airline_pilot', '民航飞行员', 'professional', 485, 'driving', { cert: '商用飞行执照', days: 30, place: 'anywhere', materialCost: 30, minutes: 450, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 45, clean: 16, fun: 18, social: 12, food: 20, know: 2 } }),
+  def('cargo_captain', '国际货运航线机长', 'professional', 510, 'driving', { cert: '商用飞行执照', days: 35, place: 'anywhere', materialCost: 35, minutes: 480, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 47, clean: 18, fun: 20, social: 14, food: 22, know: 2 } }),
+  def('fighter_pilot', '战斗机驾驶员', 'professional', 540, 'driving', { cert: '商用飞行执照', days: 45, place: 'home', materialCost: 25, minutes: 450, hasVariance: true, fitnessGain: 0.4, streakTag: 'focus', loadOverride: { energy: 50, clean: 22, fun: 16, social: 14, food: 24, know: 2.5 } }),
+
+  // 独立文化艺术职业系（domain: 'arts'，8 方向 × 4 档 = 32 职，在途统一禁接，日薪 75–410 元、垫资 4–70 元、负荷 8–16）
+  // 1. 歌手
+  def('arts_singer_1', '街头弹唱试唱', 'odd', 80, 'arts', { place: 'home', materialCost: 4, minutes: 180, hasVariance: true, streakTag: 'social', loadOverride: { energy: 26, clean: 8, fun: 3, social: 0, food: 16, know: 0.3 } }),
+  def('arts_singer_2', '音乐酒馆驻唱歌手', 'skilled', 160, 'arts', { equip: 'vocal_rig', place: 'home', materialCost: 14, minutes: 270, hasVariance: true, streakTag: 'social', loadOverride: { energy: 30, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
+  def('arts_singer_3', '录音棚商业配唱歌手', 'certified', 260, 'arts', { cert: '音乐执业证', equip: 'vocal_rig', days: 10, place: 'home', materialCost: 32, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 34, clean: 12, fun: 4, social: 0, food: 22, know: 1 } }),
+  def('arts_singer_4', '剧院专场主唱驻演', 'professional', 390, 'arts', { cert: '音乐执业证', equip: 'vocal_rig', days: 25, place: 'home', materialCost: 58, minutes: 390, hasVariance: true, streakTag: 'social', loadOverride: { energy: 38, clean: 15, fun: 5, social: 0, food: 24, know: 1.5 } }),
+  // 2. 钢琴/键盘
+  def('arts_piano_1', '琴行试音陪练员', 'odd', 85, 'arts', { place: 'home', materialCost: 5, minutes: 180, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 25, clean: 8, fun: 3, social: 0, food: 16, know: 0.3 } }),
+  def('arts_piano_2', '茶歇大厅钢琴伴奏', 'skilled', 170, 'arts', { equip: 'piano_stage', place: 'home', materialCost: 16, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 29, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
+  def('arts_piano_3', '音乐课键盘编曲指导', 'certified', 275, 'arts', { cert: '音乐执业证', equip: 'piano_stage', days: 10, place: 'home', materialCost: 35, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 33, clean: 12, fun: 4, social: 0, food: 22, know: 1.2 } }),
+  def('arts_piano_4', '室内乐首席钢琴演奏', 'professional', 400, 'arts', { cert: '音乐执业证', equip: 'piano_stage', days: 25, place: 'home', materialCost: 64, minutes: 400, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 15, fun: 5, social: 0, food: 24, know: 1.6 } }),
+  // 3. 吉他/贝斯
+  def('arts_guitar_1', '民谣弹唱街头伴奏', 'odd', 78, 'arts', { place: 'home', materialCost: 4, minutes: 180, hasVariance: true, streakTag: 'social', loadOverride: { energy: 26, clean: 8, fun: 3, social: 0, food: 16, know: 0.3 } }),
+  def('arts_guitar_2', '原声吉他录音伴奏', 'skilled', 155, 'arts', { equip: 'guitar_amp', place: 'home', materialCost: 12, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 30, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
+  def('arts_guitar_3', '乐队贝斯吉他编配手', 'certified', 255, 'arts', { cert: '音乐执业证', equip: 'guitar_amp', days: 10, place: 'home', materialCost: 30, minutes: 330, hasVariance: true, streakTag: 'social', loadOverride: { energy: 34, clean: 13, fun: 4, social: 0, food: 22, know: 1 } }),
+  def('arts_guitar_4', '巡演级别指弹制作人', 'professional', 385, 'arts', { cert: '音乐执业证', equip: 'guitar_amp', days: 25, place: 'home', materialCost: 56, minutes: 390, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 15, fun: 5, social: 0, food: 24, know: 1.5 } }),
+  // 4. 鼓/小提琴
+  def('arts_percussion_1', '打击乐律动助教', 'odd', 82, 'arts', { place: 'home', materialCost: 5, minutes: 180, hasVariance: true, streakTag: 'labor', loadOverride: { energy: 28, clean: 9, fun: 3, social: 0, food: 17, know: 0.3 } }),
+  def('arts_percussion_2', '小型沙龙弦乐手', 'skilled', 165, 'arts', { equip: 'percussion_strings', place: 'home', materialCost: 15, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 31, clean: 11, fun: 4, social: 0, food: 19, know: 0.6 } }),
+  def('arts_percussion_3', '剧场乐池节奏弦乐手', 'certified', 270, 'arts', { cert: '音乐执业证', equip: 'percussion_strings', days: 10, place: 'home', materialCost: 34, minutes: 330, hasVariance: true, streakTag: 'labor', loadOverride: { energy: 35, clean: 13, fun: 4, social: 0, food: 22, know: 1 } }),
+  def('arts_percussion_4', '交响与弦乐首席乐师', 'professional', 395, 'arts', { cert: '音乐执业证', equip: 'percussion_strings', days: 25, place: 'home', materialCost: 60, minutes: 400, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 39, clean: 16, fun: 5, social: 0, food: 24, know: 1.5 } }),
+  // 5. 漫画家
+  def('arts_comic_1', '四格日常漫画描线手', 'odd', 75, 'arts', { place: 'home', materialCost: 4, minutes: 180, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 25, clean: 8, fun: 3, social: 0, food: 16, know: 0.3 } }),
+  def('arts_comic_2', '条漫分镜与上色助手', 'skilled', 150, 'arts', { equip: 'drawing_tablet', place: 'home', materialCost: 10, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 29, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
+  def('arts_comic_3', '连载漫画主笔画师', 'certified', 260, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 10, place: 'home', materialCost: 26, minutes: 340, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 34, clean: 12, fun: 4, social: 0, food: 21, know: 1.1 } }),
+  def('arts_comic_4', '单行本签约漫画家', 'professional', 390, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 25, place: 'home', materialCost: 48, minutes: 400, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 14, fun: 5, social: 0, food: 24, know: 1.5 } }),
+  // 6. 油画家
+  def('arts_oil_1', '画室油画布绷框学徒', 'odd', 85, 'arts', { place: 'home', materialCost: 8, minutes: 180, hasVariance: true, streakTag: 'labor', loadOverride: { energy: 27, clean: 10, fun: 3, social: 0, food: 17, know: 0.3 } }),
+  def('arts_oil_2', '风景静物定制小幅油画', 'skilled', 175, 'arts', { equip: 'easel_oil', place: 'home', materialCost: 24, minutes: 280, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 31, clean: 12, fun: 4, social: 0, food: 19, know: 0.7 } }),
+  def('arts_oil_3', '画廊陈列布面油画创作', 'certified', 285, 'arts', { cert: '美术执业证', equip: 'easel_oil', days: 10, place: 'home', materialCost: 46, minutes: 350, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 35, clean: 14, fun: 4, social: 0, food: 22, know: 1.2 } }),
+  def('arts_oil_4', '个展驻留油画艺术家', 'professional', 410, 'arts', { cert: '美术执业证', equip: 'easel_oil', days: 25, place: 'home', materialCost: 70, minutes: 410, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 40, clean: 16, fun: 5, social: 0, food: 25, know: 1.6 } }),
+  // 7. 中式画师
+  def('arts_ink_1', '书画店裁宣托裱帮手', 'odd', 80, 'arts', { place: 'home', materialCost: 6, minutes: 180, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 25, clean: 9, fun: 3, social: 0, food: 16, know: 0.3 } }),
+  def('arts_ink_2', '折扇团扇水墨彩绘师', 'skilled', 168, 'arts', { equip: 'calligraphy_desk', place: 'home', materialCost: 18, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 29, clean: 11, fun: 4, social: 0, food: 18, know: 0.7 } }),
+  def('arts_ink_3', '工笔花鸟卷轴定制师', 'certified', 275, 'arts', { cert: '美术执业证', equip: 'calligraphy_desk', days: 10, place: 'home', materialCost: 38, minutes: 340, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 33, clean: 13, fun: 4, social: 0, food: 21, know: 1.2 } }),
+  def('arts_ink_4', '院体非遗书画驻馆师', 'professional', 400, 'arts', { cert: '美术执业证', equip: 'calligraphy_desk', days: 25, place: 'home', materialCost: 62, minutes: 400, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 38, clean: 15, fun: 5, social: 0, food: 24, know: 1.6 } }),
+  // 8. 网络画师
+  def('arts_digital_1', '社交平台头像Q版简绘', 'odd', 76, 'arts', { place: 'home', materialCost: 4, minutes: 180, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 24, clean: 8, fun: 3, social: 0, food: 15, know: 0.3 } }),
+  def('arts_digital_2', '周边立牌与海报约稿师', 'skilled', 162, 'arts', { equip: 'drawing_tablet', place: 'home', materialCost: 12, minutes: 270, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 28, clean: 10, fun: 4, social: 0, food: 18, know: 0.6 } }),
+  def('arts_digital_3', '商业插画与封面主美', 'certified', 265, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 10, place: 'home', materialCost: 28, minutes: 330, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 33, clean: 12, fun: 4, social: 0, food: 21, know: 1.1 } }),
+  def('arts_digital_4', '全案概念设定首席画师', 'professional', 388, 'arts', { cert: '美术执业证', equip: 'drawing_tablet', days: 25, place: 'home', materialCost: 52, minutes: 390, hasVariance: true, streakTag: 'focus', loadOverride: { energy: 37, clean: 14, fun: 5, social: 0, food: 24, know: 1.5 } }),
+];
+
+export function normalizeCityName(city?: string): string {
+  return String(city ?? '').trim().replace(/(?:特别行政区|自治州|地区|盟|[市省区县])$/u, '').trim();
+}
+
+/** 判断某份活在当前位置阶段与所属城能否接：在路上严禁解锁城市限定职业；外地停留严禁接仅限常驻家的本地活；停驻/居家核验城市归一化。 */
+export function jobAllowedAt(
+  job: JobDef,
+  phase: 'home' | 'staying' | 'traveling',
+  currentCity = '兰州',
+): boolean {
+  if (phase === 'traveling') {
+    return job.place === 'anywhere' && (!job.cities || job.cities.length === 0);
+  }
+  const cityOk = !job.cities?.length || job.cities.includes(normalizeCityName(currentCity));
+  if (!cityOk) return false;
+  if (phase === 'staying') return job.place === 'anywhere' || job.place === 'destination';
+  return job.place === 'home' || job.place === 'anywhere' || Boolean(job.cities?.length);
+}
+
+/**
+ * 考证：一张证要多少钱、要几天、**要多少见识**。
+ *
+ * ## 为什么证要花钱
+ *
+ * 不然「我有护工证」只是一句话 —— 她第一天就能说自己有，门槛形同虚设。
+ * 花钱考证把门槛变成了一个**真的取舍**：手上有 3000，是去考一张 600 的驾照
+ * （六天后日薪从 90 变 230），还是先搬去老小区？
+ *
+ * ## 为什么加 `need`（2026-11-17 Mr.Q）
+ *
+ * 「娱乐的同时还能增长见识（考证的前提，见识越高考过的概率就越大）」。
+ *
+ * 在那之前考证是**花钱必成**：钱够、证就到手，一天一张，谁都能当护士。
+ * 现在多一道：见识不够就是考不过，报名费照扣。于是「先读书还是先攒钱」
+ * 变成了一个真问题 —— 而这是她该自己算的账。
+ *
+ * `need` 按「这张证有多难」定，不是按价格：驾照 600 只要 30（技术活，练就会），
+ * 社工证 550 要 45（要读的东西比驾照厚）。**价格是培训费，见识是门槛，两回事。**
+ */
+export const CERTS: readonly { name: string; domain: KnowledgeDomain; price: number; days: number; need: number; minutes: number }[] = [
+  { name: '健康证', domain: 'general', price: 80, days: 1, need: 10, minutes: 45 },
+  { name: '护工证', domain: 'general', price: 400, days: 1, need: 20, minutes: 90 },
+  { name: '摄影证', domain: 'art', price: 380, days: 1, need: 25, minutes: 90 },
+  { name: '茶艺咖啡证', domain: 'cooking', price: 350, days: 1, need: 25, minutes: 90 },
+  { name: '园艺花艺证', domain: 'agri', price: 420, days: 1, need: 30, minutes: 105 },
+  { name: '电工证', domain: 'craft', price: 450, days: 1, need: 30, minutes: 120 },
+  { name: '驾照', domain: 'general', price: 600, days: 1, need: 30, minutes: 150 },
+  { name: '导游证', domain: 'general', price: 520, days: 1, need: 40, minutes: 120 },
+  { name: '厨师证', domain: 'cooking', price: 500, days: 1, need: 40, minutes: 120 },
+  { name: '社工证', domain: 'general', price: 550, days: 1, need: 45, minutes: 120 },
+  { name: '教师资格证', domain: 'general', price: 700, days: 1, need: 55, minutes: 150 },
+  { name: '护士执业证', domain: 'general', price: 800, days: 1, need: 60, minutes: 180 },
+  { name: '会计证', domain: 'general', price: 750, days: 1, need: 65, minutes: 180 },
+  { name: '执业医师证', domain: 'general', price: 900, days: 1, need: 72, minutes: 240 },
+  { name: '音乐执业证', domain: 'music', price: 380, days: 1, need: 45, minutes: 120 },
+  { name: '美术执业证', domain: 'art', price: 380, days: 1, need: 45, minutes: 120 },
+  { name: '私用飞行执照', domain: 'general', price: 1200, days: 1, need: 58, minutes: 180 },
+  { name: '商用飞行执照', domain: 'general', price: 1800, days: 1, need: 80, minutes: 240 },
+];
+
+export function certOf(name: string) {
+  const key = String(name ?? '').trim();
+  return CERTS.find((c) => c.name === key) ?? null;
+}
+
+/** 考证备考分（方案 A）：主修领域学识×2 + 独立见识，既能靠主修分点拉高通过率，也兼容既有见识基线。 */
+export function certPrepScore(knowledge: number, domainKnowledge = 0): number {
+  const base = Math.max(0, Number(knowledge) || 0);
+  const dom = Math.max(0, Number(domainKnowledge) || 0);
+  return Math.round((base + dom * 2) * 10) / 10;
+}
+
+/** 合并内置职业与扩展/自定义岗位（按 id 去重，内置兜底永不丢失）。 */
+export function mergeJobList(extraJobs?: readonly JobDef[]): readonly JobDef[] {
+  if (!extraJobs || extraJobs.length === 0) return JOBS;
+  const map = new Map<string, JobDef>();
+  for (const j of JOBS) map.set(j.id, j);
+  for (const j of extraJobs) {
+    if (j && j.id) map.set(j.id, j);
+  }
+  return [...map.values()];
+}
+
+/** 按 id 或名字找职业 —— 她说话不会用 id，末尾带「赚钱/打工」或整句以职业名结尾时一并识别，防绕过门禁。 */
+export function findJob(key: string, jobs: readonly JobDef[] = JOBS): JobDef | null {
+  const s = String(key ?? '').trim();
+  if (!s) return null;
+
+  /*
+   * 2026-12-05 实测：她常把面板上的说明连括号一起带进来 ——
+   * `古建采风跟拍（跟人哋去影老建築，340 元一日）`。
+   * 旧实现只做精确匹配 + 「赚钱/打工」后缀剥离，这种串直接判 null，
+   * 于是 applyWork 落进「未知零工」兜底：工时 240、日薪取上一个岗位的残留值，
+   * 回执就成了「面板 339，实给 90」。见 test/work-name-fuzzy.test.mjs。
+   *
+   * 判据：名字后面跟的那串补充说明，不该让她接不到这份活。
+   */
+  const candidates: string[] = [s];
+  const noNote = s.replace(/[（(【\[「『][^）)】\]」』]*[）)】\]」』]/g, '').trim();
+  if (noNote && noNote !== s) candidates.push(noNote);
+  /* 「古建采风跟拍」这种整串被括号包住的，剥完是空 —— 该取里面的名字，而不是丢掉。 */
+  const boxed = /^[（(【\[「『]([^）)】\]」』]+)[）)】\]」』]$/.exec(s);
+  if (boxed) {
+    const inner = boxed[1].trim();
+    if (inner && !candidates.includes(inner)) candidates.push(inner);
+  }
+
+  const match = (raw: string): JobDef | null => {
+    if (!raw) return null;
+    const exact = jobs.find((j) => j.id === raw) ?? jobs.find((j) => j.name === raw);
+    if (exact) return exact;
+    const stripped = raw.replace(/(?:赚钱|打工|干活|出工|兼职|活儿|工作)+$/g, '').trim();
+    if (stripped && stripped !== raw) {
+      const hit = jobs.find((j) => j.id === stripped) ?? jobs.find((j) => j.name === stripped);
+      if (hit) return hit;
+    }
+    const byLongest = [...jobs].sort((a, b) => b.name.length - a.name.length);
+    return byLongest.find((j) => (stripped && stripped.endsWith(j.name)) || raw.endsWith(j.name)) ?? null;
+  };
+
+  for (const c of candidates) {
+    const hit = match(c);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** 这一档里最便宜的一个，用作「没有指定干什么」时的兜底。 */
+export function defaultJob(): JobDef {
+  return JOBS[0];
+}
+
+export interface JobCycleBonusSpec {
+  groupKey: string;
+  cycleShifts: number;
+  windowDays: number;
+  bonusAmount: number;
+}
+
+export interface JobEligibilityStateLike {
+  job: { certs: readonly string[]; days: number };
+  gear: readonly string[];
+  conditions: readonly { id: string }[];
+  knowledgeSystem?: { allocated?: Partial<Record<KnowledgeDomain, number>> };
+  equipPendingMaintain?: readonly string[];
+  certExpiredPendingRenew?: Record<string, { expiredAt: string; fee: number }>;
+  jobCycleProgress?: Record<string, { shiftsDone: number; startedAtMs: number; expiresAtMs: number }>;
+}
+
+export interface JobEligibilityJourneyLike {
+  phase?: '' | 'home' | 'staying' | 'traveling' | 'idle';
+  inTrip?: boolean;
+  city?: string;
+  cityName?: string;
+  settledCity?: string;
+}
+
+export interface JobEligibilityItem {
+  jobId: string;
+  job: JobDef;
+  eligible: boolean;
+  dailyPay: number;
+  netPay: number;
+  cycleSummary: string;
+  blockReasons: string[];
+}
+
+export interface JobEligibilityPartition {
+  eligible: JobEligibilityItem[];
+  ineligible: JobEligibilityItem[];
+}
+
+export function jobCycleSpecOf(job: JobDef): JobCycleBonusSpec | null {
+  if (job.customCycleBonus) return job.customCycleBonus;
+  if (!job.cert) return null;
+  if (job.cert === '护工证') return { groupKey: 'cert_caregiver', cycleShifts: 3, windowDays: 4, bonusAmount: 105 };
+  if (job.cert === '厨师证') return { groupKey: 'cert_chef', cycleShifts: 3, windowDays: 4, bonusAmount: 135 };
+  if (job.cert === '导游证') return { groupKey: 'cert_guide', cycleShifts: 3, windowDays: 4, bonusAmount: 120 };
+  if (job.cert === '茶艺咖啡证') return { groupKey: 'cert_tea', cycleShifts: 3, windowDays: 4, bonusAmount: 110 };
+  if (job.cert === '园艺花艺证') return { groupKey: 'cert_garden', cycleShifts: 3, windowDays: 4, bonusAmount: 115 };
+  if (job.cert === '电工证') return { groupKey: 'cert_electrician', cycleShifts: 5, windowDays: 6, bonusAmount: 250 };
+  if (job.cert === '驾照') return { groupKey: 'cert_driver', cycleShifts: 5, windowDays: 6, bonusAmount: 240 };
+  if (job.cert === '摄影证') return { groupKey: 'cert_photo', cycleShifts: 5, windowDays: 6, bonusAmount: 260 };
+  if (job.cert === '社工证') return { groupKey: 'cert_social', cycleShifts: 5, windowDays: 6, bonusAmount: 270 };
+  if (job.cert === '护士执业证') return { groupKey: 'cert_nurse', cycleShifts: 5, windowDays: 6, bonusAmount: 320 };
+  if (job.cert === '教师资格证') return { groupKey: 'cert_teacher', cycleShifts: 5, windowDays: 6, bonusAmount: 340 };
+  if (job.cert === '会计证') return { groupKey: 'cert_accountant', cycleShifts: 5, windowDays: 6, bonusAmount: 360 };
+  if (job.cert === '执业医师证') return { groupKey: 'cert_doctor', cycleShifts: 5, windowDays: 6, bonusAmount: 400 };
+  if (job.cert === '私用飞行执照') return { groupKey: 'cert_pilot_ppl', cycleShifts: 5, windowDays: 6, bonusAmount: 380 };
+  if (job.cert === '商用飞行执照') return { groupKey: 'cert_pilot_cpl', cycleShifts: 5, windowDays: 7, bonusAmount: 560 };
+  if (job.cert === '音乐执业证' || job.cert === '美术执业证') {
+    return { groupKey: 'cert_arts', cycleShifts: 7, windowDays: 9, bonusAmount: 880 };
+  }
+  return null;
+}
+
+export function evaluateJobEligibility(
+  state: JobEligibilityStateLike,
+  journey: JobEligibilityJourneyLike | undefined,
+  job: JobDef,
+  nowMs = Date.now(),
+): JobEligibilityItem {
+  const rawPhase = journey?.phase;
+  const phase: 'home' | 'staying' | 'traveling' = rawPhase === 'traveling'
+    ? 'traveling'
+    : rawPhase === 'staying'
+      ? 'staying'
+      : 'home';
+  const currentCity = normalizeCityName(
+    journey?.settledCity || (phase === 'staying' ? journey?.cityName || journey?.city : journey?.city) || '兰州',
+  ) || '兰州';
+
+  const blockReasons: string[] = [];
+
+  if (!jobAllowedAt(job, phase, currentCity)) {
+    if (phase === 'traveling') {
+      blockReasons.push('正在在途赶路，没法在车上接这份活');
+    } else if (job.cities && job.cities.length > 0) {
+      blockReasons.push(`仅限${job.cities.join('/')}本地承接`);
+    } else if (phase === 'home') {
+      blockReasons.push('是外地的短活，得等出门到了别的城才接得到');
+    } else {
+      blockReasons.push('只能在家那头接，眼下在外面');
+    }
+  }
+  if (state.conditions.some((c) => c.id === 'injury') && (job.tier === 'odd' || job.tier === 'skilled')) {
+    blockReasons.push('身上挂着扭伤，暂不可接体力活');
+  }
+  if (job.cert && !state.job.certs.includes(job.cert)) {
+    blockReasons.push(`缺${job.cert}`);
+  } else if (job.cert && state.certExpiredPendingRenew?.[job.cert]) {
+    const fee = state.certExpiredPendingRenew[job.cert].fee;
+    blockReasons.push(`${job.cert}待补缴续期费 ${fee} 元`);
+  }
+  if (job.equip && !state.gear.includes(job.equip)) {
+    blockReasons.push(`缺装备(${job.equip})`);
+  }
+  const mKey = job.equip && !job.equip.includes('/') ? job.equip : '';
+  if (mKey && (state.equipPendingMaintain ?? []).includes(mKey)) {
+    blockReasons.push(`装备(${mKey})待保养`);
+  }
+  if (job.days && state.job.days < job.days) {
+    blockReasons.push(`需出工满 ${job.days} 天（当前 ${state.job.days} 天）`);
+  }
+  if (job.knowledgeReq) {
+    for (const [kd, need] of Object.entries(job.knowledgeReq)) {
+      if (!need || need <= 0) continue;
+      const cur = Math.floor(Number(state.knowledgeSystem?.allocated?.[kd as KnowledgeDomain] ?? 0));
+      if (cur < need) {
+        blockReasons.push(`需${kd}学识 ${need}（当前 ${cur}）`);
+      }
+    }
+  }
+
+  const dailyPay = job.pay;
+  const netPay = Math.max(0, job.pay - (job.materialCost ?? 0));
+  const spec = jobCycleSpecOf(job);
+  let cycleSummary = '';
+  if (spec) {
+    const prog = state.jobCycleProgress?.[spec.groupKey];
+    const done = prog && prog.expiresAtMs > nowMs ? prog.shiftsDone : 0;
+    cycleSummary = `${spec.cycleShifts}班/${spec.windowDays}天奖 ${spec.bonusAmount} 元（当前 ${done}/${spec.cycleShifts}）`;
+  }
+
+  return {
+    jobId: job.id,
+    job,
+    eligible: blockReasons.length === 0,
+    dailyPay,
+    netPay,
+    cycleSummary,
+    blockReasons,
+  };
+}
+
+function compareJobItems(a: JobEligibilityItem, b: JobEligibilityItem): number {
+  if (b.dailyPay !== a.dailyPay) return b.dailyPay - a.dailyPay;
+  if (b.netPay !== a.netPay) return b.netPay - a.netPay;
+  return a.jobId < b.jobId ? -1 : a.jobId > b.jobId ? 1 : 0;
+}
+
+export function partitionAndSortJobs(
+  state: JobEligibilityStateLike,
+  journey: JobEligibilityJourneyLike | undefined,
+  jobs: readonly JobDef[] = JOBS,
+  nowMs = Date.now(),
+): JobEligibilityPartition {
+  const eligible: JobEligibilityItem[] = [];
+  const ineligible: JobEligibilityItem[] = [];
+  for (const job of jobs) {
+    const item = evaluateJobEligibility(state, journey, job, nowMs);
+    if (item.eligible) eligible.push(item);
+    else ineligible.push(item);
+  }
+  eligible.sort(compareJobItems);
+  ineligible.sort(compareJobItems);
+  return { eligible, ineligible };
+}
+
+export function formatJobEligibilityList(
+  partition: JobEligibilityPartition,
+  opts?: { eligibleLimit?: number; ineligibleLimit?: number },
+): string {
+  const elLimit = opts?.eligibleLimit ?? 12;
+  const inelLimit = opts?.ineligibleLimit ?? 10;
+  const lines: string[] = [];
+  lines.push(`【当前可接（共 ${partition.eligible.length} 项，按日薪从高到低）】`);
+  if (partition.eligible.length === 0) {
+    lines.push('暂无直接可接的工作。');
+  } else {
+    for (const item of partition.eligible.slice(0, elLimit)) {
+      const mat = item.job.materialCost ? `·垫${item.job.materialCost}元` : '';
+      const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
+      lines.push(`- ${item.job.name}（id:${item.jobId}｜日薪 ${item.dailyPay} 元/净 ${item.netPay} 元/${item.job.minutes}分钟${mat}${cyc}）`);
+    }
+  }
+  lines.push(`【暂不可接（共 ${partition.ineligible.length} 项，按日薪从高到低）】`);
+  for (const item of partition.ineligible.slice(0, inelLimit)) {
+    const cyc = item.cycleSummary ? `｜${item.cycleSummary}` : '';
+    lines.push(`- ${item.job.name}（日薪 ${item.dailyPay} 元${cyc}）：${item.blockReasons.join('；')}`);
+  }
+  return lines.join('\n');
+}

@@ -1,0 +1,2007 @@
+/**
+ * 菜园种菜、城郊租地、储物篮、成品菜格与五赛道摆摊真实成本引擎（2026-11-25）。
+ *
+ * 严格遵守「鱼不吃鱼」底线（植物部分）：全部种子、作物与植物食材仅限水乡浅滩藕菱菌菇及陆上果蔬粮豆，
+ * 种子目录与作物名称不含鱼虾蟹贝海鲜。淡水食用鱼的养殖与烹饪统一在 ranch.ts / recipes.ts 处理。
+ */
+
+import { ARTS_OUTPUT_TYPES, CITY_SPECIALTIES, JOB_OUTPUT_CATALOG, applyYieldBonus } from './town-life.ts';
+import { debitWallet, reconcileExternalCashMutation, type MoneyState } from './wallet.ts';
+
+export const MAX_GROWTH_REDUCTION = 0.25;
+
+export interface FertilizerDef {
+  id: 'fert_compost' | 'fert_bone_mineral' | 'fert_bloom_premium';
+  name: string;
+  price: number;
+  growReduction: number;
+  extraYield: number;
+  qualityBonus: number;
+  note: string;
+}
+
+export const FERTILIZER_CATALOG: readonly FertilizerDef[] = [
+  { id: 'fert_compost', name: '农家有机堆肥', price: 8, growReduction: 0.15, extraYield: 0, qualityBonus: 0, note: '生长耗时 -15%（受全局加速上限 -25% 封顶），也可工作台自制。' },
+  { id: 'fert_bone_mineral', name: '草木灰复合肥', price: 16, growReduction: 0, extraYield: 1, qualityBonus: 0, note: '成熟收获主产物产量 +1 份。' },
+  { id: 'fert_bloom_premium', name: '精制酵素营养液', price: 24, growReduction: 0.10, extraYield: 0, qualityBonus: 0.20, note: '生长耗时 -10% + 收获精选/高品概率 +20%。' },
+];
+
+export function findFertilizer(q: string): FertilizerDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === '芦塘有机堆肥' || s === '自制芦塘有机堆肥包' || s === '有机堆肥') {
+    return FERTILIZER_CATALOG[0] ?? null;
+  }
+  return FERTILIZER_CATALOG.find((f) => f.id.toLowerCase() === s || f.name.toLowerCase() === s || f.name.toLowerCase().includes(s)) ?? null;
+}
+
+export type FarmHomeTier = 'urban-village' | 'old' | 'new' | 'villa';
+
+export const HOME_FARM_SLOTS: Record<FarmHomeTier, number> = {
+  'urban-village': 1,
+  old: 2,
+  new: 4,
+  villa: 8,
+};
+
+export const LEASE_PLOT_COUNT = 4;
+export const LEASE_SIGNUP_FEE = 100;
+export const LEASE_MONTHLY_RENT = 150;
+
+export type IngredientKind = 'veg' | 'starch' | 'fruit' | 'herb' | 'egg_dairy' | 'meat' | 'fish' | 'craft_mat';
+
+export interface SeedDef {
+  id: string;
+  name: string;
+  aliases: readonly string[];
+  category: 'veg' | 'starch' | 'fruit' | 'herb';
+  price: number;
+  growHours: number;
+  baseYield: number;
+  solarTerms: readonly string[];
+  needSpace?: boolean;
+  dishHints: readonly string[];
+  note: string;
+}
+
+export const SEEDS: readonly SeedDef[] = [
+  {
+    id: 'scallion',
+    name: '香葱与罗勒',
+    aliases: ['葱', '香葱', '小葱', '罗勒'],
+    category: 'herb',
+    price: 5,
+    growHours: 96,
+    baseYield: 2,
+    solarTerms: ['立春', '雨水', '立夏', '小满'],
+    dishHints: ['葱油拌面', '葱烧鲜物', '豆腐浓汤'],
+    note: '好养活的香草调味菜，4 天熟，窗台小花盆也能种。',
+  },
+  {
+    id: 'spinach',
+    name: '鲜嫩菠菜',
+    aliases: ['菠菜', '红根菠菜'],
+    category: 'veg',
+    price: 5,
+    growHours: 96,
+    baseYield: 3,
+    solarTerms: ['惊蛰', '春分', '霜降', '立冬'],
+    dishHints: ['蒜蓉清炒时蔬', '香菇青菜粥'],
+    note: '4 天快熟叶菜，拌面清炒喝粥都能派上用场。',
+  },
+  {
+    id: 'bokchoy',
+    name: '鲜嫩小青菜',
+    aliases: ['青菜', '小青菜', '小白菜', '油菜'],
+    category: 'veg',
+    price: 6,
+    growHours: 120,
+    baseYield: 3,
+    solarTerms: ['惊蛰', '春分', '清明', '霜降', '立冬'],
+    dishHints: ['蒜蓉清炒时蔬', '香菇青菜粥'],
+    note: '5 天长成水灵青菜，下汤面炒菜最百搭。',
+  },
+  {
+    id: 'cabbage',
+    name: '黄心大白菜',
+    aliases: ['白菜', '大白菜', '黄芽白'],
+    category: 'veg',
+    price: 6,
+    growHours: 120,
+    baseYield: 4,
+    solarTerms: ['寒露', '霜降', '立冬', '小雪'],
+    dishHints: ['蒜蓉清炒时蔬', '白菜豆腐暖锅'],
+    note: '5 天包心，耐放产量稳，秋冬炖暖锅少不了。',
+  },
+  {
+    id: 'radish',
+    name: '水润白萝卜',
+    aliases: ['萝卜', '白萝卜'],
+    category: 'veg',
+    price: 6,
+    growHours: 120,
+    baseYield: 4,
+    solarTerms: ['霜降', '立冬', '小雪', '大雪'],
+    dishHints: ['莲藕萝卜炖牛腩', '白菜暖锅'],
+    note: '5 天出脆甜白萝卜，煲牛腩和暖锅汤头特别清润。',
+  },
+  {
+    id: 'potato',
+    name: '黄心土豆',
+    aliases: ['土豆', '马铃薯', '洋芋'],
+    category: 'starch',
+    price: 7,
+    growHours: 144,
+    baseYield: 4,
+    solarTerms: ['清明', '谷雨', '立秋', '白露'],
+    dishHints: ['椒盐烤土豆', '番茄炖牛腩'],
+    note: '6 天刨薯，直接烤着吃或切块炖牛腩都顶饱。',
+  },
+  {
+    id: 'carrot',
+    name: '甜脆胡萝卜',
+    aliases: ['胡萝卜', '红萝卜'],
+    category: 'veg',
+    price: 7,
+    growHours: 144,
+    baseYield: 3,
+    solarTerms: ['白露', '秋分', '寒露', '霜降'],
+    dishHints: ['番茄炖牛腩'],
+    note: '6 天拔萝卜，清甜耐存，炖菜提味提色。',
+  },
+  {
+    id: 'sweet_potato',
+    name: '蜜薯红薯',
+    aliases: ['红薯', '蜜薯', '地瓜', '番薯'],
+    category: 'starch',
+    price: 8,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['立秋', '处暑', '白露', '霜降'],
+    dishHints: ['炭烤红薯'],
+    note: '7 天起薯，烤红薯不挑厨艺自己就能烤着吃，本钱低产量稳。',
+  },
+  {
+    id: 'soybean',
+    name: '金粒黄豆',
+    aliases: ['黄豆', '大豆', '毛豆', '豆腐'],
+    category: 'starch',
+    price: 8,
+    growHours: 144,
+    baseYield: 4,
+    solarTerms: ['小满', '芒种', '立秋', '处暑'],
+    dishHints: ['奶白豆腐鲜汤'],
+    note: '6 天收豆，磨豆点豆腐最配清甜鲜汤。',
+  },
+  {
+    id: 'eggplant',
+    name: '紫皮长茄与辣椒',
+    aliases: ['茄子', '长茄', '辣椒'],
+    category: 'veg',
+    price: 9,
+    growHours: 144,
+    baseYield: 3,
+    solarTerms: ['小满', '夏至', '小暑', '大暑'],
+    dishHints: ['酱烧茄子鸡丁'],
+    note: '6 天结果，炭烤或配肉酱烧都很下饭。',
+  },
+  {
+    id: 'winter_melon',
+    name: '粉皮冬瓜',
+    aliases: ['冬瓜'],
+    category: 'veg',
+    price: 9,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['小暑', '大暑', '立秋', '处暑'],
+    needSpace: true,
+    dishHints: ['冬瓜菌菇老鸡汤'],
+    note: '7 天长成大冬瓜，需至少 2 槽搭架空间，煲老鸡汤清甜解腻。',
+  },
+  {
+    id: 'tomato',
+    name: '沙瓤西红柿',
+    aliases: ['番茄', '西红柿'],
+    category: 'veg',
+    price: 10,
+    growHours: 144,
+    baseYield: 3,
+    solarTerms: ['谷雨', '立夏', '芒种', '夏至'],
+    dishHints: ['番茄鸡蛋汤', '番茄炖牛腩'],
+    note: '6 天熟透红亮，做家常汤或炖牛腩、挂市集摊上都抢手。',
+  },
+  {
+    id: 'corn',
+    name: '水果甜玉米',
+    aliases: ['玉米', '甜玉米', '棒子'],
+    category: 'starch',
+    price: 10,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['芒种', '夏至', '小暑', '大暑'],
+    dishHints: ['蒸甜玉米南瓜', '奶香玉米浓汤'],
+    note: '7 天掰玉米，蒸着当简餐或配鲜奶熬浓汤都很甜。',
+  },
+  {
+    id: 'pumpkin',
+    name: '板栗南瓜',
+    aliases: ['南瓜', '小金瓜', '栗面南瓜'],
+    category: 'starch',
+    price: 11,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['处暑', '白露', '秋分', '霜降'],
+    dishHints: ['蒸甜玉米南瓜', '奶香玉米浓汤'],
+    note: '7 天熟透，粉糯香甜，蒸食或配鲜奶打浓汤。',
+  },
+  {
+    id: 'mushroom',
+    name: '椴木鲜香菇',
+    aliases: ['香菇', '菌菇', '蘑菇'],
+    category: 'veg',
+    price: 12,
+    growHours: 144,
+    baseYield: 3,
+    solarTerms: ['白露', '秋分', '寒露', '小雪', '大雪'],
+    dishHints: ['香菇青菜粥', '香菇滑鸡煲', '冬瓜菌菇鸡汤'],
+    note: '6 天采摘肥厚香菇，熬粥炖鸡汤底味极鲜。',
+  },
+  {
+    id: 'rice',
+    name: '水乡稻谷',
+    aliases: ['稻谷', '大米', '稻米', '米'],
+    category: 'starch',
+    price: 12,
+    growHours: 192,
+    baseYield: 5,
+    solarTerms: ['谷雨', '立夏', '秋分', '寒露'],
+    needSpace: true,
+    dishHints: ['香菇青菜粥'],
+    note: '8 天熟新米，需至少 2 槽浅水田，一次收 5 份。',
+  },
+  {
+    id: 'lotus',
+    name: '浅滩嫩莲藕',
+    aliases: ['莲藕', '嫩藕', '藕'],
+    category: 'veg',
+    price: 14,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['夏至', '大暑', '立秋', '处暑'],
+    needSpace: true,
+    dishHints: ['莲藕萝卜炖牛腩'],
+    note: '水乡招牌浅滩作物，需至少 2 槽空间（老小区及以上或租地），7 天熟，一次收 4 份。',
+  },
+  {
+    id: 'strawberry',
+    name: '奶油草莓与青梅',
+    aliases: ['草莓', '青梅'],
+    category: 'fruit',
+    price: 18,
+    growHours: 216,
+    baseYield: 4,
+    solarTerms: ['立春', '雨水', '清明', '谷雨'],
+    dishHints: ['奶油草莓蛋糕'],
+    note: '9 天慢熟精品果品，直接挂鲜蔬摊或配鸡蛋鲜奶做蛋糕利润最高。',
+  },
+  {
+    id: 'melon',
+    name: '脆甜香瓜',
+    aliases: ['香瓜', '甜瓜', '白兰瓜'],
+    category: 'fruit',
+    price: 11,
+    growHours: 120,
+    baseYield: 3,
+    solarTerms: ['立夏', '小满', '芒种', '夏至'],
+    dishHints: ['冰镇鲜切瓜果盘'],
+    note: '5 天熟透清甜脆爽，切盘即食或挂鲜蔬摊都很受欢迎。',
+  },
+  {
+    id: 'watermelon',
+    name: '沙瓤大西瓜',
+    aliases: ['西瓜', '沙瓤瓜'],
+    category: 'fruit',
+    price: 14,
+    growHours: 168,
+    baseYield: 4,
+    needSpace: true,
+    solarTerms: ['夏至', '小暑', '大暑', '立秋'],
+    dishHints: ['冰镇鲜切瓜果盘'],
+    note: '7 天抱大瓜，需至少 2 槽铺藤空间，夏日解暑主力。',
+  },
+  {
+    id: 'peach',
+    name: '粉嫩水蜜桃',
+    aliases: ['水蜜桃', '桃子', '鲜桃'],
+    category: 'fruit',
+    price: 15,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['芒种', '夏至', '小暑', '大暑'],
+    dishHints: ['嫩煎蜜桃鸭胸肉', '蜜桃蓝莓冷萃果茶'],
+    note: '7 天挂果，汁水丰盈，鲜吃、做果茶或煎鸭胸都很出彩。',
+  },
+  {
+    id: 'loquat',
+    name: '黄金枇杷',
+    aliases: ['枇杷', '白沙枇杷'],
+    category: 'fruit',
+    price: 14,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['谷雨', '立夏', '小满'],
+    dishHints: ['枇杷金桔蜜渍冰酿', '枇杷金桔润喉膏'],
+    note: '7 天采摘金黄枇杷，水乡初夏招牌果品，熬润喉膏最合适。',
+  },
+  {
+    id: 'yangmei',
+    name: '紫红杨梅',
+    aliases: ['杨梅', '东魁杨梅'],
+    category: 'fruit',
+    price: 15,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['芒种', '夏至', '小暑'],
+    dishHints: ['杨梅紫葡萄手工果醋'],
+    note: '7 天熟透酸甜生津，适合酿果醋和做夏日冰饮。',
+  },
+  {
+    id: 'blueberry',
+    name: '爆浆蓝莓',
+    aliases: ['蓝莓', '鲜蓝莓'],
+    category: 'fruit',
+    price: 17,
+    growHours: 192,
+    baseYield: 4,
+    solarTerms: ['立夏', '小满', '芒种', '夏至'],
+    dishHints: ['蓝莓羊奶松饼', '蜜桃蓝莓冷萃果茶'],
+    note: '8 天慢熟浆果，烘焙松饼与冷萃果茶的高颜值主角。',
+  },
+  {
+    id: 'pear',
+    name: '冰糖翠冠梨',
+    aliases: ['梨', '雪梨', '翠冠梨'],
+    category: 'fruit',
+    price: 15,
+    growHours: 168,
+    baseYield: 4,
+    needSpace: true,
+    solarTerms: ['立秋', '处暑', '白露', '秋分'],
+    dishHints: ['蜂蜜冰糖炖雪梨'],
+    note: '7 天采梨，需至少 2 槽空间，秋燥时炖碗冰糖雪梨最舒坦。',
+  },
+  {
+    id: 'fig',
+    name: '蜜汁无花果',
+    aliases: ['无花果', '鲜无花果'],
+    category: 'fruit',
+    price: 16,
+    growHours: 192,
+    baseYield: 4,
+    solarTerms: ['立秋', '处暑', '白露', '秋分'],
+    dishHints: ['无花果羊奶酪欧包'],
+    note: '8 天软糯流蜜，配羊奶与冬小麦烤欧包风味独特。',
+  },
+  {
+    id: 'grape',
+    name: '巨峰紫葡萄',
+    aliases: ['葡萄', '紫葡萄', '提子'],
+    category: 'fruit',
+    price: 18,
+    growHours: 216,
+    baseYield: 4,
+    needSpace: true,
+    solarTerms: ['处暑', '白露', '秋分', '寒露'],
+    dishHints: ['杨梅紫葡萄手工果醋'],
+    note: '9 天搭架熟透，需至少 2 槽空间，鲜卖酿醋利润都高。',
+  },
+  {
+    id: 'kumquat',
+    name: '蜜香小金桔',
+    aliases: ['金桔', '小金桔', '脆皮桔'],
+    category: 'fruit',
+    price: 16,
+    growHours: 192,
+    baseYield: 5,
+    solarTerms: ['立冬', '小雪', '大雪', '冬至'],
+    dishHints: ['枇杷金桔蜜渍冰酿', '枇杷金桔润喉膏'],
+    note: '8 天满枝金灿，一次收 5 份，熬膏调香泡茶都耐放。',
+  },
+  {
+    id: 'persimmon',
+    name: '红灯甜柿子',
+    aliases: ['柿子', '甜柿', '脆柿'],
+    category: 'fruit',
+    price: 18,
+    growHours: 216,
+    baseYield: 4,
+    needSpace: true,
+    solarTerms: ['寒露', '霜降', '立冬', '小雪'],
+    dishHints: ['霜降甜柿桂花千层酥', '慢晒甜柿饼'],
+    note: '9 天霜降变红，需至少 2 槽空间，可烤酥点也可慢晒柿饼。',
+  },
+  {
+    id: 'mint',
+    name: '清凉薄荷',
+    aliases: ['薄荷', '薄荷叶'],
+    category: 'herb',
+    price: 5,
+    growHours: 96,
+    baseYield: 3,
+    solarTerms: ['清明', '谷雨', '立夏', '小暑'],
+    dishHints: ['薄荷洋甘菊安神茶包', '枇杷金桔蜜渍冰酿'],
+    note: '4 天快熟香草，窗台一槽就能长满，泡茶冷饮与蓝晒画都好用。',
+  },
+  {
+    id: 'chamomile',
+    name: '洋甘菊与桂花',
+    aliases: ['洋甘菊', '桂花', '金桂'],
+    category: 'herb',
+    price: 10,
+    growHours: 144,
+    baseYield: 3,
+    solarTerms: ['白露', '秋分', '寒露', '霜降'],
+    dishHints: ['薄荷洋甘菊安神茶包', '霜降甜柿桂花千层酥'],
+    note: '6 天采花晾香，泡安神茶、做蜂蜡香薰和桂花酥的核心香草。',
+  },
+  {
+    id: 'wild_rice_stem',
+    name: '水乡脆茭白',
+    aliases: ['茭白', '水笋'],
+    category: 'veg',
+    price: 9,
+    growHours: 144,
+    baseYield: 3,
+    needSpace: true,
+    solarTerms: ['芒种', '夏至', '秋分', '寒露'],
+    dishHints: ['浓油焖茭白五花', '蒜蓉清炒时蔬'],
+    note: '6 天长出洁白脆嫩的浅滩茭白，需至少 2 槽水田空间。',
+  },
+  {
+    id: 'water_caltrop',
+    name: '塘边嫩菱角',
+    aliases: ['菱角', '红菱'],
+    category: 'starch',
+    price: 10,
+    growHours: 144,
+    baseYield: 4,
+    needSpace: true,
+    solarTerms: ['处暑', '白露', '秋分', '寒露'],
+    dishHints: ['盐水煮嫩菱角'],
+    note: '6 天浅塘采菱，需至少 2 槽空间，盐水一煮就是水乡零嘴。',
+  },
+  {
+    id: 'purple_yam',
+    name: '紫心糯紫薯',
+    aliases: ['紫薯', '紫心番薯'],
+    category: 'starch',
+    price: 9,
+    growHours: 168,
+    baseYield: 4,
+    solarTerms: ['立秋', '处暑', '白露', '秋分'],
+    dishHints: ['紫薯糯香杂粮粥'],
+    note: '7 天起薯，粉糯微甜，煮粥或做甜点内馅都很顶饱。',
+  },
+  {
+    id: 'wheat',
+    name: '黄金冬小麦',
+    aliases: ['小麦', '冬小麦', '面粉'],
+    category: 'starch',
+    price: 11,
+    growHours: 192,
+    baseYield: 5,
+    needSpace: true,
+    solarTerms: ['芒种', '夏至', '霜降', '立冬'],
+    dishHints: ['咸蛋黄流沙拌面', '无花果羊奶酪欧包', '一清二白牛肉面'],
+    note: '8 天熟麦收 5 份，需至少 2 槽空间，自制面食与烘焙的万能主粮。',
+  },
+];
+
+export interface FarmPlot {
+  id: string;
+  seedId: string;
+  name: string;
+  plantedAt: string;
+  matureAt: string;
+  wateredAt: string;
+  wateredDay: string;
+  waterCount: number;
+  baseYield: number;
+  solarBonus: boolean;
+  source: 'home' | 'leased';
+  /** 本季已施用的专用肥料（每季限施 1 次）。 */
+  fertilizer?: { id: string; appliedAtMs: number };
+}
+
+export interface FarmState {
+  leased: boolean;
+  leasedSince: string;
+  leasedMonthly: number;
+  plots: FarmPlot[];
+}
+
+export interface PantryItem {
+  id: string;
+  itemId?: string;
+  kind?: IngredientKind;
+  name: string;
+  qty: number;
+  freshVeg: boolean;
+  origin: 'home-grown' | 'ranch' | 'town-buy' | 'market';
+  unitCost: number;
+  fromSeller?: string;
+  acquiredAt: string;
+  /** 动用零花钱小额手信额度购入的特产包严禁转卖。 */
+  nonResellable?: boolean;
+}
+
+export interface CookedDishItem {
+  id: string;
+  recipeId: string;
+  name: string;
+  qty: number;
+  unitCost: number;
+  foodGain: number;
+  funGain: number;
+  energyGain?: number;
+  cleanGain?: number;
+  tier: 'simple' | 'chef' | 'feast';
+  quality?: 'common' | 'good' | 'fine' | 'exquisite';
+  qualityLabel?: string;
+  cookedAt: string;
+}
+
+export type StallCategory = 'produce' | 'food' | 'craft' | 'writing' | 'photo' | 'music_media' | 'art_print';
+
+export const STALL_CATEGORY_LABEL: Record<StallCategory, string> = {
+  produce: '鲜蔬农产',
+  food: '料理熟食',
+  craft: '手作文创',
+  writing: '写作出版',
+  photo: '影像周边',
+  music_media: '音像曲谱',
+  art_print: '画作印品',
+};
+
+export interface StallRecord {
+  id: string;
+  item: string;
+  category: StallCategory;
+  unitPrice: number;
+  stock: number;
+  unitCost: number;
+  totalCost: number;
+  usedPantry: number;
+  postedAt: string;
+  expiresAt: string;
+  /** 上架时间戳（毫秒）；老存档由 normStallRecords 兜底为 nowMs 防升级瞬间误清仓。 */
+  listedAtMs?: number;
+  /** 滞销自动收购小时数，默认 72。 */
+  autoBuybackHours?: number;
+  /** 动用过零花钱手信额度等禁止摆摊转卖的标记。 */
+  nonResellable?: boolean;
+}
+
+export interface StallRuleGuide {
+  category: StallCategory;
+  label: string;
+  requirement: string;
+  costFormula: string;
+  energyNote: string;
+  examples: string;
+}
+
+export const STALL_RULES_GUIDE: readonly StallRuleGuide[] = [
+  {
+    category: 'produce',
+    label: '鲜蔬农产',
+    requirement: '自家种植收成或养殖产出的肉蛋奶鱼入储物篮；未种养时 ≤20 元可按早市现批转卖（利润薄），>20 元或指定鲜蔬摊需自产农牧货',
+    costFormula: '用自产蔬果肉蛋奶鱼仅扣 3 元/批打包保鲜费；现批进货另扣约定价 60%/份',
+    energyNote: '扣 3–12 精力',
+    examples: '香葱、蜜薯红薯、鲜鸡蛋、鲜牛奶、塘养鲜鱼',
+  },
+  {
+    category: 'food',
+    label: '料理熟食',
+    requirement: '≤25 元家常小吃或使用已做好的「成品菜格」不限；>25 元现做需「厨师证 / 烹饪≥10 / 小烤箱 / 老小区及以上厨房」其一',
+    costFormula: '先消耗成品菜格（整批仅 2 元打包保鲜费）；再耗储物篮原料（3 元/份油盐费）；无囤货早市现买原料（定价 38%/份，持厨师证 28%）',
+    energyNote: '扣 4–18 精力',
+    examples: '炭烤红薯、番茄鸡蛋汤、西红柿炖牛腩、鲜香菇滑鸡煲',
+  },
+  {
+    category: 'writing',
+    label: '写作出版',
+    requirement: '≤25 元小书签/手抄单不限；>25 元需「见识≥15 / 文字≥10 / 二手笔记本电脑」其一',
+    costFormula: '纸笔排版底费 8 元/批（有电脑降为 3 元，10 元以内小件 3 元）+ 印刷装帧费 25%–30%/份',
+    energyNote: '耗心神：扣 6–22 精力',
+    examples: '芦花塘随笔集、手绘攻略册、手写诗签本',
+  },
+  {
+    category: 'craft',
+    label: '手作文创',
+    requirement: '≤25 元小物不限；>25 元需「手作≥5 / 老式缝纫机」其一',
+    costFormula: '毛线/陶土/布料/包装耗材费按定价 38%/份（手作≥20 或有缝纫机降至 30%）',
+    energyNote: '扣 5–20 精力',
+    examples: '陶土小摆件、拼微缩书屋、刺绣茶垫',
+  },
+  {
+    category: 'photo',
+    label: '影像周边',
+    requirement: '≤15 元小贴纸/照片卡不限；>15 元需「二手胶片微单 / 影像≥10」其一',
+    costFormula: '冲扫底费 6 元/批（10 元以内 3 元）+ 相纸冲印费 30%/份',
+    energyNote: '扣 4–16 精力',
+    examples: '胶片明信片、旅途风光画册、拍立得照片',
+  },
+  {
+    category: 'music_media',
+    label: '音像曲谱',
+    requirement: '≤25 元乐谱小样不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一音乐装备」其一',
+    costFormula: '优先消耗声乐录编台/出工作品仓成品（仅 2 元包装费）；无囤货按定价 32%/份耗材母带费',
+    energyNote: '扣 5–18 精力',
+    examples: '民谣小样磁带、独奏谱集、黑胶典藏唱片、原声套盒',
+  },
+  {
+    category: 'art_print',
+    label: '画作印品',
+    requirement: '≤25 元手绘明信片贴纸不限（或有作品仓成品）；>25 元现制需「艺术熟练度 ≥ 5 / 任一美术装备」其一',
+    costFormula: '优先消耗丹青画案/出工作品仓成品（仅 2 元装裱袋费）；无囤货按定价 32%/份画材微喷费',
+    energyNote: '扣 5–18 精力',
+    examples: '手绘明信片、真丝团扇、插画志、框装主题油画、设定画集',
+  },
+];
+
+export interface FarmHostState {
+  home: { tier: FarmHomeTier };
+  job: { certs: string[] };
+  money: MoneyState;
+  vitals: { energy: number };
+  knowledge: number;
+  fitness: number;
+  skills?: Record<string, number | undefined>;
+  gear?: string[];
+  freshVegUntil?: string;
+  farm: FarmState;
+  pantry: PantryItem[];
+  cookedDishes?: CookedDishItem[];
+  workOutputs?: { id: string; name: string; count: number; value: number; nonResellable?: boolean; lockedInCabinet?: boolean }[];
+  specialties?: { id: string; name: string; city: string; category: string; charges: number; nonResellable?: boolean }[];
+  tellable: { id: string; text: string; at: string; said: boolean }[];
+  moodlets: { id: string; source: string; text: string; kind: 'good' | 'bad'; expiresAt: string }[];
+  updatedAt: string;
+}
+
+export function freshFarm(): FarmState {
+  return { leased: false, leasedSince: '', leasedMonthly: LEASE_MONTHLY_RENT, plots: [] };
+}
+
+export function inferIngredientId(name: string, explicitId?: string): { itemId: string; kind: IngredientKind } {
+  const s = String(explicitId || '').trim().toLowerCase();
+  if (s) {
+    const sd = SEEDS.find((x) => x.id === s);
+    if (sd) return { itemId: sd.id, kind: sd.category };
+    if (s === 'egg' || s === 'milk' || s === 'quail_egg' || s === 'duck_egg' || s === 'pigeon_egg' || s === 'goose_egg' || s === 'goat_milk') {
+      return { itemId: s, kind: 'egg_dairy' };
+    }
+    if (s === 'chicken_meat' || s === 'beef' || s === 'duck_meat' || s === 'pigeon_meat' || s === 'mutton' || s === 'pork') {
+      return { itemId: s, kind: 'meat' };
+    }
+    if (s === 'fresh_fish' || s === 'crucian_fish' || s === 'river_shrimp' || s === 'black_carp' || s === 'mandarin_fish') {
+      return { itemId: s, kind: 'fish' };
+    }
+    if (
+      s === 'pearl' || s === 'goose_down' || s === 'rabbit_fur' || s === 'beeswax'
+      || s === 'silk_cocoon' || s === 'wool' || s === 'lz_gourd_blank' || s === 'bj_tuer_blank'
+      || s === 'organic_fertilizer' || s === 'fish_bait'
+    ) {
+      return { itemId: s, kind: 'craft_mat' };
+    }
+    if (s === 'honey' || s === 'spice_pack' || s === 'sweet_sauce') return { itemId: s, kind: 'herb' };
+    if (s === 'lily_dry') return { itemId: s, kind: 'veg' };
+    if (s === 'chestnut') return { itemId: s, kind: 'starch' };
+  }
+  const raw = String(name || '').trim();
+  const low = raw.toLowerCase();
+  for (const sd of SEEDS) {
+    if (
+      sd.id === low
+      || sd.name === raw
+      || raw.includes(sd.name)
+      || sd.aliases.some((a) => raw.includes(a))
+    ) {
+      return { itemId: sd.id, kind: sd.category };
+    }
+  }
+  if (/羊奶/.test(raw)) return { itemId: 'goat_milk', kind: 'egg_dairy' };
+  if (/牛奶|鲜奶|奶/.test(raw)) return { itemId: 'milk', kind: 'egg_dairy' };
+  if (/鹌鹑蛋/.test(raw)) return { itemId: 'quail_egg', kind: 'egg_dairy' };
+  if (/鸭蛋/.test(raw)) return { itemId: 'duck_egg', kind: 'egg_dairy' };
+  if (/鸽蛋/.test(raw)) return { itemId: 'pigeon_egg', kind: 'egg_dairy' };
+  if (/鹅蛋/.test(raw)) return { itemId: 'goose_egg', kind: 'egg_dairy' };
+  if (/鸡蛋|土鸡蛋|蛋/.test(raw)) return { itemId: 'egg', kind: 'egg_dairy' };
+  if (/鸭胸|鸭肉|老鸭/.test(raw)) return { itemId: 'duck_meat', kind: 'meat' };
+  if (/鸽肉|老鸽/.test(raw)) return { itemId: 'pigeon_meat', kind: 'meat' };
+  if (/羊肉|羔羊/.test(raw)) return { itemId: 'mutton', kind: 'meat' };
+  if (/五花|排骨|猪肉/.test(raw)) return { itemId: 'pork', kind: 'meat' };
+  if (/牛肉|牛腩/.test(raw)) return { itemId: 'beef', kind: 'meat' };
+  if (/鸡肉|土鸡|鸡腿|鸡|小禽肉/.test(raw)) return { itemId: 'chicken_meat', kind: 'meat' };
+  if (/鲫鱼/.test(raw)) return { itemId: 'crucian_fish', kind: 'fish' };
+  if (/青虾|河虾|鲜虾/.test(raw)) return { itemId: 'river_shrimp', kind: 'fish' };
+  if (/青鱼/.test(raw)) return { itemId: 'black_carp', kind: 'fish' };
+  if (/鳜鱼|桂鱼/.test(raw)) return { itemId: 'mandarin_fish', kind: 'fish' };
+  if (/鲈鱼|草鱼|黄颡鱼|鲜鱼|鱼/.test(raw)) return { itemId: 'fresh_fish', kind: 'fish' };
+  if (/珍珠|淡水珠/.test(raw)) return { itemId: 'pearl', kind: 'craft_mat' };
+  if (/鹅绒|落羽绒/.test(raw)) return { itemId: 'goose_down', kind: 'craft_mat' };
+  if (/兔绒/.test(raw)) return { itemId: 'rabbit_fur', kind: 'craft_mat' };
+  if (/蜂蜡/.test(raw)) return { itemId: 'beeswax', kind: 'craft_mat' };
+  if (/蚕茧/.test(raw)) return { itemId: 'silk_cocoon', kind: 'craft_mat' };
+  if (/羊毛/.test(raw)) return { itemId: 'wool', kind: 'craft_mat' };
+  if (/葫芦坯/.test(raw)) return { itemId: 'lz_gourd_blank', kind: 'craft_mat' };
+  if (/兔儿爷.*套|素坯兔儿爷/.test(raw)) return { itemId: 'bj_tuer_blank', kind: 'craft_mat' };
+  if (/花肥/.test(raw)) return { itemId: 'organic_fertilizer', kind: 'craft_mat' };
+  if (/鱼饵/.test(raw)) return { itemId: 'fish_bait', kind: 'craft_mat' };
+  if (/百花蜜|蜂蜜/.test(raw)) return { itemId: 'honey', kind: 'herb' };
+  if (/花椒/.test(raw)) return { itemId: 'spice_pack', kind: 'herb' };
+  if (/甜面酱/.test(raw)) return { itemId: 'sweet_sauce', kind: 'herb' };
+  if (/百合干/.test(raw)) return { itemId: 'lily_dry', kind: 'veg' };
+  if (/板栗/.test(raw)) return { itemId: 'chestnut', kind: 'starch' };
+  if (/春笋/.test(raw)) return { itemId: 'wild_rice_stem', kind: 'veg' };
+  return { itemId: 'bokchoy', kind: 'veg' };
+}
+
+/**
+ * 仅当商品名明确指向某一种具体农牧单品时返回其 `itemId`；
+ * 对泛称（如「时令鲜蔬」「农家菜篮子」）返回 `null`，避免把鸡蛋摊错扣成大白菜。
+ */
+export function inferSpecificIngredientId(name: string): string | null {
+  const raw = String(name || '').trim();
+  if (!raw) return null;
+  const inferred = inferIngredientId(raw);
+  if (inferred.itemId !== 'bokchoy') return inferred.itemId;
+  if (/小油菜|油菜|青菜|上海青|bokchoy/i.test(raw)) return 'bokchoy';
+  return null;
+}
+
+export function normFarm(raw: unknown): FarmState {
+  const base = freshFarm();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const o = raw as Partial<FarmState>;
+  const plots = Array.isArray(o.plots)
+    ? o.plots
+      .filter((p): p is FarmPlot => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.seedId === 'string'))
+      .map((p) => {
+        const fert = p.fertilizer && typeof p.fertilizer === 'object' && typeof p.fertilizer.id === 'string' && Number.isFinite(Number(p.fertilizer.appliedAtMs))
+          ? { id: p.fertilizer.id, appliedAtMs: Number(p.fertilizer.appliedAtMs) }
+          : undefined;
+        return {
+          id: p.id,
+          seedId: p.seedId,
+          name: String(p.name ?? p.seedId),
+          plantedAt: typeof p.plantedAt === 'string' ? p.plantedAt : '',
+          matureAt: typeof p.matureAt === 'string' ? p.matureAt : '',
+          wateredAt: typeof p.wateredAt === 'string' ? p.wateredAt : '',
+          wateredDay: typeof p.wateredDay === 'string' ? p.wateredDay : '',
+          waterCount: Math.max(0, Math.round(Number(p.waterCount) || 0)),
+          baseYield: Math.max(1, Math.round(Number(p.baseYield) || 2)),
+          solarBonus: Boolean(p.solarBonus),
+          source: p.source === 'leased' ? 'leased' : 'home',
+          ...(fert ? { fertilizer: fert } : {}),
+        };
+      })
+    : [];
+  return {
+    leased: Boolean(o.leased),
+    leasedSince: typeof o.leasedSince === 'string' ? o.leasedSince : '',
+    leasedMonthly: Number.isFinite(Number(o.leasedMonthly)) && Number(o.leasedMonthly) > 0
+      ? Math.round(Number(o.leasedMonthly))
+      : LEASE_MONTHLY_RENT,
+    plots,
+  };
+}
+
+export function normPantry(raw: unknown): PantryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const validKinds = new Set<IngredientKind>(['veg', 'starch', 'fruit', 'herb', 'egg_dairy', 'meat', 'fish', 'craft_mat']);
+  const out: PantryItem[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Partial<PantryItem>;
+    const name = String(o.name ?? '').trim();
+    const qty = Math.max(0, Math.round(Number(o.qty) || 0));
+    if (!name || qty <= 0) continue;
+    const inferred = inferIngredientId(name, o.itemId);
+    const kind = validKinds.has(o.kind as IngredientKind) ? (o.kind as IngredientKind) : inferred.kind;
+    const origin: PantryItem['origin'] = (o.origin === 'home-grown' || o.origin === 'ranch' || o.origin === 'town-buy')
+      ? o.origin
+      : 'market';
+    out.push({
+      id: typeof o.id === 'string' && o.id ? o.id : `pan-${out.length + 1}`,
+      itemId: typeof o.itemId === 'string' && o.itemId ? o.itemId : inferred.itemId,
+      kind,
+      name,
+      qty,
+      freshVeg: Boolean(o.freshVeg),
+      origin,
+      unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
+      ...(typeof o.fromSeller === 'string' && o.fromSeller ? { fromSeller: o.fromSeller } : {}),
+      acquiredAt: typeof o.acquiredAt === 'string' ? o.acquiredAt : '',
+      ...(o.nonResellable ? { nonResellable: true } : {}),
+    });
+  }
+  return out.slice(-50);
+}
+
+export function normCookedDishes(raw: unknown): CookedDishItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CookedDishItem[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Partial<CookedDishItem>;
+    const name = String(o.name ?? '').trim();
+    const recipeId = String(o.recipeId ?? '').trim();
+    const qty = Math.max(0, Math.round(Number(o.qty) || 0));
+    if (!name || !recipeId || qty <= 0) continue;
+    out.push({
+      id: typeof o.id === 'string' && o.id ? o.id : `dish-${out.length + 1}`,
+      recipeId,
+      name,
+      qty,
+      unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
+      foodGain: Math.max(10, Math.round(Number(o.foodGain) || 35)),
+      funGain: Math.max(0, Math.round(Number(o.funGain) || 6)),
+      ...(Number.isFinite(Number(o.energyGain)) ? { energyGain: Math.round(Number(o.energyGain)) } : {}),
+      ...(Number.isFinite(Number(o.cleanGain)) ? { cleanGain: Math.round(Number(o.cleanGain)) } : {}),
+      tier: o.tier === 'feast' ? 'feast' : (o.tier === 'chef' ? 'chef' : 'simple'),
+      ...(o.quality && ['common', 'good', 'fine', 'exquisite'].includes(o.quality) ? { quality: o.quality } : {}),
+      ...(typeof o.qualityLabel === 'string' && o.qualityLabel ? { qualityLabel: o.qualityLabel } : {}),
+      cookedAt: typeof o.cookedAt === 'string' ? o.cookedAt : '',
+    });
+  }
+  return out.slice(-30);
+}
+
+export function addCookedDish(
+  dishes: CookedDishItem[],
+  item: Omit<CookedDishItem, 'id'>,
+): CookedDishItem[] {
+  const qty = Math.max(0, Math.round(item.qty));
+  if (!item.name.trim() || !item.recipeId.trim() || qty <= 0) return dishes;
+  const itemQual = item.quality ?? 'common';
+  const hit = dishes.find((x) => x.recipeId === item.recipeId && x.name === item.name && (x.quality ?? 'common') === itemQual);
+  if (hit) {
+    hit.qty += qty;
+    hit.unitCost = Math.max(0, Math.round(item.unitCost));
+    hit.foodGain = Math.max(hit.foodGain, item.foodGain);
+    hit.funGain = Math.max(hit.funGain, item.funGain);
+    hit.cookedAt = item.cookedAt;
+    return dishes.slice(-30);
+  }
+  dishes.push({
+    id: `dish-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ...item,
+    qty,
+  });
+  return dishes.slice(-30);
+}
+
+export function cookedDishCount(dishes: readonly CookedDishItem[] | undefined): number {
+  if (!Array.isArray(dishes)) return 0;
+  let total = 0;
+  for (const d of dishes) {
+    if (d.qty > 0) total += d.qty;
+  }
+  return total;
+}
+
+export function consumeCookedDish(
+  dishes: CookedDishItem[],
+  qty: number,
+  preferNameOrId?: string,
+): { consumed: number; sources: string[]; totalUnitCost: number } {
+  let need = Math.max(0, Math.round(qty));
+  if (need <= 0 || !Array.isArray(dishes) || !dishes.length) {
+    return { consumed: 0, sources: [], totalUnitCost: 0 };
+  }
+  const rawQ = String(preferNameOrId ?? '').trim();
+  const q = rawQ.toLowerCase();
+  const qualRank = (qual?: string) => (qual === 'exquisite' ? 3 : qual === 'fine' ? 2 : qual === 'good' ? 1 : 0);
+  const score = (d: CookedDishItem) => {
+    if (!q) return 1;
+    if (d.id === rawQ) return -1;
+    const n = d.name.toLowerCase();
+    const r = d.recipeId.toLowerCase();
+    if (n === q || r === q) return 0;
+    if (n.includes(q) || q.includes(n)) return 1;
+    return 2;
+  };
+  const candidates = dishes
+    .filter((d) => d.qty > 0)
+    .sort((a, b) => score(a) - score(b) || qualRank(b.quality) - qualRank(a.quality));
+
+  let consumed = 0;
+  let totalUnitCost = 0;
+  const sources: string[] = [];
+  for (const d of candidates) {
+    if (need <= 0) break;
+    const take = Math.min(need, d.qty);
+    d.qty -= take;
+    need -= take;
+    consumed += take;
+    totalUnitCost += take * d.unitCost;
+    sources.push(`自制${d.qualityLabel ? `【${d.qualityLabel}】` : ''}「${d.name}」×${take}`);
+  }
+  for (let i = dishes.length - 1; i >= 0; i--) {
+    if (dishes[i].qty <= 0) dishes.splice(i, 1);
+  }
+  return { consumed, sources, totalUnitCost };
+}
+
+export function normStallRecords(raw: unknown, nowMs = Date.now()): StallRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
+  const out: StallRecord[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const o = x as Partial<StallRecord>;
+    if (typeof o.id !== 'string' || !o.id || typeof o.item !== 'string' || !o.item) continue;
+    const cat = validCats.has(o.category as StallCategory) ? (o.category as StallCategory) : 'food';
+    const listedAtMs = typeof o.listedAtMs === 'number' && Number.isFinite(o.listedAtMs) && o.listedAtMs > 0
+      ? o.listedAtMs
+      : nowMs;
+    const autoBuybackHours = typeof o.autoBuybackHours === 'number' && Number.isFinite(o.autoBuybackHours) && o.autoBuybackHours > 0
+      ? o.autoBuybackHours
+      : 72;
+    out.push({
+      id: o.id,
+      item: o.item,
+      category: cat,
+      unitPrice: Math.max(1, Math.round(Number(o.unitPrice) || 1)),
+      stock: Math.max(0, Math.round(Number(o.stock ?? 1))),
+      unitCost: Math.max(0, Math.round(Number(o.unitCost) || 0)),
+      totalCost: Math.max(0, Math.round(Number(o.totalCost) || 0)),
+      usedPantry: Math.max(0, Math.round(Number(o.usedPantry) || 0)),
+      postedAt: typeof o.postedAt === 'string' ? o.postedAt : '',
+      expiresAt: typeof o.expiresAt === 'string' ? o.expiresAt : '',
+      listedAtMs,
+      autoBuybackHours,
+      ...(o.nonResellable ? { nonResellable: true } : {}),
+    });
+  }
+  return out.slice(-60);
+}
+
+export function normSettledDeals(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(-200);
+}
+
+export function homeFarmSlots(tier: FarmHomeTier): number {
+  return HOME_FARM_SLOTS[tier] ?? 1;
+}
+
+export function totalFarmSlots(state: { home: { tier: FarmHomeTier }; farm: FarmState }): number {
+  return homeFarmSlots(state.home.tier) + (state.farm.leased ? LEASE_PLOT_COUNT : 0);
+}
+
+export function findSeed(q: string): SeedDef | null {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return null;
+  return SEEDS.find((item) =>
+    item.id.toLowerCase() === s
+    || item.name.toLowerCase() === s
+    || item.name.toLowerCase().includes(s)
+    || item.aliases.some((a) => a.toLowerCase() === s || s.includes(a.toLowerCase())),
+  ) ?? null;
+}
+
+function fmtLocalDay(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function pushMemory(state: { tellable: { id: string; text: string; at: string; said: boolean }[] }, text: string, now: Date): void {
+  const t = text.trim();
+  if (!t) return;
+  state.tellable.push({
+    id: `t-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    text: t,
+    at: now.toISOString(),
+    said: false,
+  });
+  if (state.tellable.length > 20) state.tellable = state.tellable.slice(-20);
+}
+
+export interface FarmPlotView extends FarmPlot {
+  progress: number;
+  hoursLeft: number;
+  daysLeft: number;
+  ready: boolean;
+  wateredToday: boolean;
+  expectedYield: number;
+}
+
+export function farmPlotView(plot: FarmPlot, now: Date): FarmPlotView {
+  const startMs = Date.parse(plot.plantedAt);
+  const endMs = Date.parse(plot.matureAt);
+  const nowMs = now.getTime();
+  const totalMs = Math.max(3_600_000, endMs - startMs);
+  const elapsedMs = Math.max(0, nowMs - startMs);
+  const progress = Math.max(0, Math.min(1, Number.isFinite(startMs) && Number.isFinite(endMs) ? elapsedMs / totalMs : 0));
+  const remMs = Math.max(0, endMs - nowMs);
+  const hoursLeft = Math.round((remMs / 3_600_000) * 10) / 10;
+  const daysLeft = Math.round((remMs / 86_400_000) * 10) / 10;
+  const ready = Number.isFinite(endMs) && nowMs >= endMs;
+  const today = fmtLocalDay(now);
+  const wateredToday = plot.wateredDay === today;
+  const fert = plot.fertilizer ? findFertilizer(plot.fertilizer.id) : null;
+  const expectedYield = plot.baseYield + (plot.waterCount >= 2 ? 1 : 0) + (plot.solarBonus ? 1 : 0) + (fert?.extraYield ?? 0);
+  return { ...plot, progress, hoursLeft, daysLeft, ready, wateredToday, expectedYield };
+}
+
+export function addPantryItem(
+  pantry: PantryItem[],
+  item: Omit<PantryItem, 'id'>,
+): PantryItem[] {
+  const qty = Math.max(0, Math.round(item.qty));
+  if (!item.name.trim() || qty <= 0) return pantry;
+  const inferred = inferIngredientId(item.name, item.itemId);
+  const itemId = item.itemId || inferred.itemId;
+  const kind = item.kind || inferred.kind;
+  const hit = pantry.find((x) =>
+    (x.itemId || inferIngredientId(x.name).itemId) === itemId
+    && x.name === item.name
+    && x.origin === item.origin
+    && (x.fromSeller || '') === (item.fromSeller || ''),
+  );
+  if (hit) {
+    hit.qty += qty;
+    hit.itemId = itemId;
+    hit.kind = kind;
+    hit.unitCost = Math.max(0, Math.round(item.unitCost));
+    hit.acquiredAt = item.acquiredAt;
+    return pantry.slice(-50);
+  }
+  pantry.push({
+    id: `pan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ...item,
+    itemId,
+    kind,
+    qty,
+  });
+  return pantry.slice(-50);
+}
+
+function isEdiblePantryItem(x: PantryItem): boolean {
+  const k = x.kind ?? inferIngredientId(x.name, x.itemId).kind;
+  return k !== 'craft_mat';
+}
+
+export function pantryCount(
+  pantry: readonly PantryItem[],
+  opts: { homeOnly?: boolean; edibleOnly?: boolean; ingredientIds?: readonly string[] } = {},
+): number {
+  const idSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
+  let total = 0;
+  for (const x of pantry) {
+    if (opts.homeOnly && x.origin !== 'home-grown' && x.origin !== 'ranch') continue;
+    if (opts.edibleOnly && !isEdiblePantryItem(x)) continue;
+    if (idSet && !idSet.has(x.itemId || inferIngredientId(x.name).itemId)) continue;
+    if (x.qty > 0) total += x.qty;
+  }
+  return total;
+}
+
+export function pantryCountByIds(pantry: readonly PantryItem[], ingredientIds: readonly string[]): number {
+  const idSet = new Set(ingredientIds);
+  let total = 0;
+  for (const x of pantry) {
+    if (x.qty <= 0) continue;
+    const id = x.itemId || inferIngredientId(x.name).itemId;
+    if (idSet.has(id)) total += x.qty;
+  }
+  return total;
+}
+
+export function consumePantry(
+  pantry: PantryItem[],
+  qty: number,
+  opts: {
+    homeOnly?: boolean;
+    edibleOnly?: boolean;
+    ingredientIds?: readonly string[];
+    preferIngredientIds?: readonly string[];
+  } = {},
+): { consumed: number; sources: string[]; totalUnitCost: number } {
+  let need = Math.max(0, Math.round(qty));
+  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
+  const strictSet = opts.ingredientIds?.length ? new Set(opts.ingredientIds) : null;
+  const preferSet = opts.preferIngredientIds?.length ? new Set(opts.preferIngredientIds) : null;
+  const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
+  const candidates = pantry
+    .filter((x) => x.qty > 0
+      && (!opts.homeOnly || x.origin === 'home-grown' || x.origin === 'ranch')
+      && (!opts.edibleOnly || isEdiblePantryItem(x))
+      && (!strictSet || strictSet.has(x.itemId || inferIngredientId(x.name).itemId)))
+    .sort((a, b) => {
+      if (preferSet) {
+        const aHit = preferSet.has(a.itemId || inferIngredientId(a.name).itemId) ? 0 : 1;
+        const bHit = preferSet.has(b.itemId || inferIngredientId(b.name).itemId) ? 0 : 1;
+        if (aHit !== bHit) return aHit - bHit;
+      }
+      return rank(a.origin) - rank(b.origin);
+    });
+
+  let consumed = 0;
+  let totalUnitCost = 0;
+  const sources: string[] = [];
+  for (const item of candidates) {
+    if (need <= 0) break;
+    const take = Math.min(need, item.qty);
+    item.qty -= take;
+    need -= take;
+    consumed += take;
+    totalUnitCost += take * item.unitCost;
+    const fromLabel = item.origin === 'home-grown'
+      ? `自种「${item.name}」×${take}`
+      : item.origin === 'ranch'
+        ? `自家牧场「${item.name}」×${take}`
+        : item.origin === 'town-buy'
+          ? `向${item.fromSeller || '街坊'}买的「${item.name}」×${take}`
+          : `早市备的「${item.name}」×${take}`;
+    sources.push(fromLabel);
+  }
+  for (let i = pantry.length - 1; i >= 0; i--) {
+    if (pantry[i].qty <= 0) pantry.splice(i, 1);
+  }
+  return { consumed, sources, totalUnitCost };
+}
+
+export function consumePantryByIngredient(
+  pantry: PantryItem[],
+  ingredientIds: readonly string[],
+  qty: number,
+): { consumed: number; sources: string[]; totalUnitCost: number } {
+  let need = Math.max(0, Math.round(qty));
+  if (need <= 0) return { consumed: 0, sources: [], totalUnitCost: 0 };
+  const idSet = new Set(ingredientIds);
+  const rank = (o: PantryItem['origin']) => (o === 'home-grown' ? 0 : o === 'ranch' ? 1 : o === 'town-buy' ? 2 : 3);
+  const candidates = pantry
+    .filter((x) => x.qty > 0 && idSet.has(x.itemId || inferIngredientId(x.name).itemId))
+    .sort((a, b) => rank(a.origin) - rank(b.origin));
+
+  let consumed = 0;
+  let totalUnitCost = 0;
+  const sources: string[] = [];
+  for (const item of candidates) {
+    if (need <= 0) break;
+    const take = Math.min(need, item.qty);
+    item.qty -= take;
+    need -= take;
+    consumed += take;
+    totalUnitCost += take * item.unitCost;
+    sources.push(`${item.name}×${take}`);
+  }
+  for (let i = pantry.length - 1; i >= 0; i--) {
+    if (pantry[i].qty <= 0) pantry.splice(i, 1);
+  }
+  return { consumed, sources, totalUnitCost };
+}
+
+export function applyPlant(
+  state: FarmHostState,
+  seedQuery: string,
+  now: Date,
+  solarTermName = '',
+  opts: { byUser?: boolean; growMult?: number } = {},
+): { ok: boolean; reason?: string; plot?: FarmPlot; paid: number; cash: number } {
+  const seed = findSeed(seedQuery);
+  if (!seed) {
+    const names = SEEDS.slice(0, 10).map((s) => `${s.name}(${s.price}元)`).join('、');
+    return { ok: false, reason: `没认出「${seedQuery || '空白'}」是什么种子。现有 ${SEEDS.length} 种种子，例如：${names} 等。`, paid: 0, cash: state.money.cash };
+  }
+  const homeCap = homeFarmSlots(state.home.tier);
+  const maxSlots = totalFarmSlots(state);
+  if (seed.needSpace && maxSlots < 2) {
+    return {
+      ok: false,
+      reason: `「${seed.name}」需要宽敞一点的水盆或连片菜地（至少 2 块家里土地）。城中村窗台只有 1 块地，搬到老小区及以上或租一块城郊菜地就能种。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  if (state.farm.plots.length >= maxSlots) {
+    return {
+      ok: false,
+      reason: state.farm.leased
+        ? `家里与租来的 ${maxSlots} 块土地都种满了，先收成成熟作物再撒种。`
+        : `住处自带的 ${maxSlots} 块家里土地都种满了——搬到更高档住处，或花 ${LEASE_SIGNUP_FEE} 元（月租 ${LEASE_MONTHLY_RENT} 元）租一块 ${LEASE_PLOT_COUNT} 块地的城郊菜地吧。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  reconcileExternalCashMutation(state.money);
+  if ((state.money.ownCash ?? state.money.cash) < seed.price) {
+    return {
+      ok: false,
+      reason: `「${seed.name}」种子要 ${seed.price} 元（仅限自有资金 ownCash），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+
+  const homeUsed = state.farm.plots.filter((p) => p.source === 'home').length;
+  const source: 'home' | 'leased' = homeUsed < homeCap ? 'home' : 'leased';
+  const solarBonus = Boolean(solarTermName && seed.solarTerms.includes(solarTermName));
+  const growMult = Number.isFinite(Number(opts.growMult)) && Number(opts.growMult) > 0
+    ? Math.max(0.5, Math.min(2.5, Number(opts.growMult)))
+    : 1;
+  let effectiveHours = seed.growHours / growMult;
+  let fertilized = false;
+  if (pantryCountByIds(state.pantry, ['organic_fertilizer']) > 0) {
+    const fertUsed = consumePantryByIngredient(state.pantry, ['organic_fertilizer'], 1);
+    if (fertUsed.consumed > 0) {
+      effectiveHours *= 0.85;
+      fertilized = true;
+    }
+  }
+  const plot: FarmPlot = {
+    id: `plot-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    seedId: seed.id,
+    name: seed.name,
+    plantedAt: now.toISOString(),
+    matureAt: new Date(now.getTime() + effectiveHours * 3_600_000).toISOString(),
+    wateredAt: '',
+    wateredDay: '',
+    waterCount: 0,
+    baseYield: seed.baseYield,
+    solarBonus,
+    source,
+  };
+  const deb = debitWallet(state, { amount: seed.price, scope: 'own_only' });
+  if (!deb.ok) {
+    return { ok: false, reason: `「${seed.name}」种子要 ${seed.price} 元，自有资金不足。`, paid: 0, cash: state.money.cash };
+  }
+  state.farm.plots.push(plot);
+  const days = Math.round(seed.growHours / 24);
+  const who = opts.byUser ? '你在面板上帮我' : '';
+  pushMemory(
+    state,
+    `${who}在${source === 'leased' ? '城郊菜地' : '家里土地'}播下了「${seed.name}」（花 ${seed.price} 元，约 ${days} 天成熟${solarBonus ? '，正赶上应季好节气' : ''}${fertilized ? '，并施用有机花肥熟期缩短 15%' : ''}）。`,
+    now,
+  );
+  state.updatedAt = now.toISOString();
+  return { ok: true, plot, paid: seed.price, cash: state.money.cash, ...(fertilized ? { fertilized } : {}) };
+}
+
+export function applyWater(
+  state: FarmHostState,
+  plotId: string,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string; watered: number; fertilizedCount?: number; names?: string[]; remaining?: number; energy: number } {
+  if (!state.farm.plots.length) {
+    return { ok: false, reason: '地里还没有种东西呢，先选种子播下去吧。', watered: 0, energy: state.vitals.energy };
+  }
+  const today = fmtLocalDay(now);
+  const pickOne = plotId ? state.farm.plots.find((p) => p.id === plotId) : null;
+  if (plotId && !pickOne) {
+    return { ok: false, reason: `没找到 id 为「${plotId}」的那块地。`, watered: 0, energy: state.vitals.energy };
+  }
+  const targets = pickOne
+    ? [pickOne]
+    : state.farm.plots.filter((p) => Date.parse(p.matureAt) > now.getTime() && p.wateredDay !== today);
+
+  if (!targets.length) {
+    const allReady = state.farm.plots.every((p) => Date.parse(p.matureAt) <= now.getTime());
+    return {
+      ok: false,
+      reason: allReady ? '地里的菜都已经熟透了，不用再浇水，直接收成吧。' : '地里在长的菜今天都已经浇过水了，明天再来打理。',
+      watered: 0,
+      energy: state.vitals.energy,
+    };
+  }
+
+  if (pickOne) {
+    if (Date.parse(pickOne.matureAt) <= now.getTime()) {
+      return { ok: false, reason: `「${pickOne.name}」已经熟了，可以直接收割入储物篮。`, watered: 0, energy: state.vitals.energy };
+    }
+    if (pickOne.wateredDay === today) {
+      return { ok: false, reason: `「${pickOne.name}」今天已经浇过水了，每天浇一次就够啦。`, watered: 0, energy: state.vitals.energy };
+    }
+  }
+
+  const doneNames: string[] = [];
+  let stopReason = '';
+  let fertilizedCount = 0;
+  const nowMs = now.getTime();
+  for (const target of targets) {
+    if (!opts.byUser && state.vitals.energy < 5) {
+      stopReason = `精力只剩 ${Math.round(state.vitals.energy)} 点了，歇一歇再去提水浇菜吧。`;
+      break;
+    }
+    if (!opts.byUser) state.vitals.energy = Math.max(0, state.vitals.energy - 3);
+    target.waterCount += 1;
+    target.wateredAt = now.toISOString();
+    target.wateredDay = today;
+    const mMs = Date.parse(target.matureAt);
+    if (Number.isFinite(mMs) && mMs > nowMs && pantryCountByIds(state.pantry, ['organic_fertilizer']) > 0) {
+      const fUsed = consumePantryByIngredient(state.pantry, ['organic_fertilizer'], 1);
+      if (fUsed.consumed > 0) {
+        target.matureAt = new Date(nowMs + Math.max(60_000, Math.round((mMs - nowMs) * 0.85))).toISOString();
+        fertilizedCount += 1;
+      }
+    }
+    doneNames.push(target.name);
+  }
+
+  if (doneNames.length === 0) {
+    return { ok: false, reason: stopReason || '精力不够去浇菜了。', watered: 0, energy: state.vitals.energy };
+  }
+
+  const fertNote = fertilizedCount > 0 ? `，顺手给 ${fertilizedCount} 块地追施了有机花肥` : '';
+  if (doneNames.length === 1) {
+    const first = targets[0]!;
+    pushMemory(state, `${opts.byUser ? '你顺手帮菜地里的' : '提水浇了'}「${first.name}」浇水（已照料 ${first.waterCount} 次${fertNote}）。`, now);
+  } else {
+    pushMemory(state, `${opts.byUser ? '你顺手帮菜地浇了' : '提水浇了'} ${doneNames.length} 块菜（${doneNames.join('、')}${fertNote}）。`, now);
+  }
+  state.updatedAt = now.toISOString();
+  const remaining = targets.length - doneNames.length;
+  return {
+    ok: true,
+    watered: doneNames.length,
+    ...(fertilizedCount > 0 ? { fertilizedCount } : {}),
+    names: doneNames,
+    ...(remaining > 0 ? { remaining, reason: stopReason } : {}),
+    energy: state.vitals.energy,
+  };
+}
+
+export function applyHarvest(
+  state: FarmHostState,
+  plotId: string,
+  now: Date,
+  opts: { byUser?: boolean; yieldBonus?: number } = {},
+): { ok: boolean; reason?: string; harvested: { name: string; qty: number }[]; totalQty: number } {
+  if (!state.farm.plots.length) {
+    return { ok: false, reason: '地里还空着，先播种再等成熟收成吧。', harvested: [], totalQty: 0 };
+  }
+  const target = plotId ? state.farm.plots.find((p) => p.id === plotId) : null;
+  if (plotId && !target) {
+    return { ok: false, reason: `没找到 id 为「${plotId}」的菜地。`, harvested: [], totalQty: 0 };
+  }
+  const candidates = target ? [target] : state.farm.plots.filter((p) => Date.parse(p.matureAt) <= now.getTime());
+  if (!candidates.length) {
+    const earliest = state.farm.plots
+      .map((p) => farmPlotView(p, now))
+      .sort((a, b) => a.hoursLeft - b.hoursLeft)[0];
+    return {
+      ok: false,
+      reason: earliest
+        ? `菜还没长成呢，最快的一批「${earliest.name}」大约还要 ${earliest.daysLeft} 天（${earliest.hoursLeft} 小时）熟。`
+        : '还没有成熟作物。',
+      harvested: [],
+      totalQty: 0,
+    };
+  }
+  if (target && Date.parse(target.matureAt) > now.getTime()) {
+    const view = farmPlotView(target, now);
+    return {
+      ok: false,
+      reason: `「${target.name}」还要 ${view.daysLeft} 天（${view.hoursLeft} 小时）才熟透，再等等。`,
+      harvested: [],
+      totalQty: 0,
+    };
+  }
+
+  const harvested: { name: string; qty: number }[] = [];
+  let totalQty = 0;
+  const harvestedIds = new Set<string>();
+  for (const p of candidates) {
+    const view = farmPlotView(p, now);
+    const qty = applyYieldBonus(view.expectedYield, opts.yieldBonus);
+    const seed = findSeed(p.seedId);
+    const unitCost = Math.max(1, Math.round((seed?.price ?? 8) / qty));
+    addPantryItem(state.pantry, {
+      itemId: p.seedId,
+      kind: seed?.category ?? 'veg',
+      name: p.name,
+      qty,
+      freshVeg: true,
+      origin: 'home-grown',
+      unitCost,
+      acquiredAt: now.toISOString(),
+    });
+    harvested.push({ name: p.name, qty });
+    totalQty += qty;
+    harvestedIds.add(p.id);
+  }
+  state.farm.plots = state.farm.plots.filter((p) => !harvestedIds.has(p.id));
+
+  const nextVegMs = now.getTime() + 24 * 3_600_000;
+  const oldVegMs = state.freshVegUntil ? Date.parse(state.freshVegUntil) : 0;
+  if (!Number.isFinite(oldVegMs) || nextVegMs > oldVegMs) {
+    state.freshVegUntil = new Date(nextVegMs).toISOString();
+  }
+  if (!opts.byUser) state.fitness = Math.min(100, Math.max(5, (state.fitness ?? 25) + 0.3));
+  state.moodlets = state.moodlets.filter((m) => m.source !== 'farm-harvest');
+  const sumStr = harvested.map((h) => `${h.name}×${h.qty}`).join('、');
+  state.moodlets.push({
+    id: `m-fh-${now.getTime().toString(36)}`,
+    source: 'farm-harvest',
+    text: `收成了 ${sumStr}，看着满满一篮真踏实`,
+    kind: 'good',
+    expiresAt: new Date(now.getTime() + 5 * 3_600_000).toISOString(),
+  });
+  pushMemory(state, `${opts.byUser ? '你帮忙收成了' : '收成了亲手种的'} ${sumStr}，放进了储物篮。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, harvested, totalQty };
+}
+
+export function applyFertilizePlot(
+  state: FarmHostState,
+  plotId: string,
+  fertQuery: string,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string; plot?: FarmPlot; fert?: FertilizerDef; paid: number; usedPantry: boolean; cash: number } {
+  const fert = findFertilizer(fertQuery || 'fert_compost');
+  if (!fert) {
+    const names = FERTILIZER_CATALOG.map((f) => `${f.name}(${f.id}, ${f.price}元)`).join('、');
+    return { ok: false, reason: `没认出肥料「${fertQuery}」，可选：${names}。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+  const nowMs = now.getTime();
+  const target = plotId
+    ? state.farm.plots.find((p) => p.id === plotId)
+    : state.farm.plots.find((p) => !p.fertilizer && Date.parse(p.matureAt) > nowMs);
+  if (!target) {
+    return {
+      ok: false,
+      reason: plotId ? `没找到 id 为「${plotId}」的菜地。` : '当前没有可施肥的在种未熟菜地（每季限施 1 次）。',
+      paid: 0,
+      usedPantry: false,
+      cash: state.money.cash,
+    };
+  }
+  if (Date.parse(target.matureAt) <= nowMs) {
+    return { ok: false, reason: `「${target.name}」已经成熟了，直接收成即可，不用再施肥。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+  if (target.fertilizer) {
+    return { ok: false, reason: `「${target.name}」本季已经施过肥了，每季每块地限施 1 次。`, paid: 0, usedPantry: false, cash: state.money.cash };
+  }
+
+  reconcileExternalCashMutation(state.money);
+  const hasStock = pantryCountByIds(state.pantry, [fert.id]) > 0;
+  let paid = 0;
+  let usedPantry = false;
+  if (hasStock) {
+    const used = consumePantryByIngredient(state.pantry, [fert.id], 1);
+    usedPantry = used.consumed > 0;
+  }
+  if (!usedPantry) {
+    const deb = debitWallet(state, { amount: fert.price, scope: 'own_only' });
+    if (!deb.ok) {
+      return {
+        ok: false,
+        reason: `购买「${fert.name}」需要 ${fert.price} 元自有资金（ownCash），当前自有资金不足。`,
+        paid: 0,
+        usedPantry: false,
+        cash: state.money.cash,
+      };
+    }
+    paid = fert.price;
+  }
+
+  if (fert.growReduction > 0) {
+    const plantedMs = Date.parse(target.plantedAt);
+    const matureMs = Date.parse(target.matureAt);
+    const seed = findSeed(target.seedId);
+    const baseSpanMs = seed ? seed.growHours * 3_600_000 : Math.max(3_600_000, matureMs - plantedMs);
+    const minAllowedMatureMs = (Number.isFinite(plantedMs) ? plantedMs : nowMs) + Math.round(baseSpanMs * (1 - MAX_GROWTH_REDUCTION));
+    const remMs = Math.max(60_000, matureMs - nowMs);
+    const nextMatureMs = Math.max(minAllowedMatureMs, nowMs + Math.round(remMs * (1 - fert.growReduction)));
+    target.matureAt = new Date(nextMatureMs).toISOString();
+  }
+  target.fertilizer = { id: fert.id, appliedAtMs: nowMs };
+  pushMemory(
+    state,
+    `${opts.byUser ? '你在面板上帮菜地里的' : '给菜地里的'}「${target.name}」施用了「${fert.name}」（${usedPantry ? '消耗库存' : `自有资金 ${paid} 元`}，${fert.note}）。`,
+    now,
+  );
+  state.updatedAt = now.toISOString();
+  return { ok: true, plot: target, fert, paid, usedPantry, cash: state.money.cash };
+}
+
+export function applyRentFarm(
+  state: FarmHostState,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string; paid: number; cash: number } {
+  if (state.farm.leased) {
+    return { ok: false, reason: '你已经租着一块城郊菜地了（4 槽，月租 150 元）。', paid: 0, cash: state.money.cash };
+  }
+  reconcileExternalCashMutation(state.money);
+  const deb = debitWallet(state, { amount: LEASE_SIGNUP_FEE, scope: 'own_only' });
+  if (!deb.ok) {
+    return {
+      ok: false,
+      reason: `签下城郊菜地需要先交 ${LEASE_SIGNUP_FEE} 元起租费（仅限自有资金 ownCash，之后月租 ${LEASE_MONTHLY_RENT} 元），当前自有资金只有 ${Math.round(state.money.ownCash ?? state.money.cash)} 元。`,
+      paid: 0,
+      cash: state.money.cash,
+    };
+  }
+  state.farm.leased = true;
+  state.farm.leasedSince = now.toISOString();
+  state.farm.leasedMonthly = LEASE_MONTHLY_RENT;
+  pushMemory(state, `${opts.byUser ? '你在面板上签下了一块' : '签下了一块'}城郊菜地（多出 ${LEASE_PLOT_COUNT} 块可种土地，签约费 ${LEASE_SIGNUP_FEE} 元，月租 ${LEASE_MONTHLY_RENT} 元）。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true, paid: LEASE_SIGNUP_FEE, cash: state.money.cash };
+}
+
+export function applyUnrentFarm(
+  state: FarmHostState,
+  force: boolean,
+  now: Date,
+  opts: { byUser?: boolean } = {},
+): { ok: boolean; reason?: string } {
+  if (!state.farm.leased) {
+    return { ok: false, reason: '现在没有租着城郊菜地。' };
+  }
+  const leasedPlots = state.farm.plots.filter((p) => p.source === 'leased');
+  if (leasedPlots.length > 0 && !(force && opts.byUser)) {
+    const names = leasedPlots.map((p) => p.name).join('、');
+    return {
+      ok: false,
+      reason: opts.byUser
+        ? `城郊菜地里还有 ${names} 没收完，先收割，或再次点击「确认退租」放弃作物止损。`
+        : `城郊菜地里还有 ${names} 没收完，必须先收割清空才能退租（若确实要放弃作物止损，请由用户在面板上二次确认退租）。`,
+    };
+  }
+  state.farm.plots = state.farm.plots.filter((p) => p.source !== 'leased');
+  state.farm.leased = false;
+  state.farm.leasedSince = '';
+  pushMemory(state, `${opts.byUser ? '你在面板上' : ''}退掉了城郊菜地的租约。`, now);
+  state.updatedAt = now.toISOString();
+  return { ok: true };
+}
+
+const RAW_PRODUCE_EXACT = new Set<string>([
+  '鲜鸡蛋', '鸡蛋', '土鸡蛋', '蛋', '鹌鹑蛋', '青壳鸭蛋', '鸭蛋', '鲜鸽蛋', '鸽蛋', '大鹅蛋', '鹅蛋',
+  '鲜牛奶', '牛奶', '鲜羊奶', '羊奶', '土鸡肉', '鸡肉', '精选牛肉', '牛肉', '冷鲜精选羊肉', '羊肉',
+  '冷鲜五花排骨', '排骨', '五花肉', '冷鲜鸭胸肉', '鸭胸肉', '冷鲜小禽肉', '冷鲜老鸽食材',
+  '塘养鲜鱼', '清江鲜鲈鱼', '鲜鲫鱼', '鲜青虾', '鲜黄颡鱼', '肥青鱼', '肥鳜鱼',
+  '淡水小珍珠', '精品淡水珠', '细软兔绒', '精品兔绒', '软绵羊毛', '精品秋剪羊毛',
+  '百花蜜', '蜂蜜', '天然蜂蜡', '蜂蜡', '羽化空蚕茧', '蓬松落羽绒',
+  ...SEEDS.flatMap((s) => [s.name, ...s.aliases]),
+]);
+
+const STATIC_CANONICAL_STALL_CATEGORIES = new Map<string, StallCategory>();
+for (const sp of CITY_SPECIALTIES) {
+  if (sp.stallCategory) STATIC_CANONICAL_STALL_CATEGORIES.set(sp.name.trim().toLowerCase(), sp.stallCategory);
+}
+for (const jo of Object.values(JOB_OUTPUT_CATALOG)) {
+  STATIC_CANONICAL_STALL_CATEGORIES.set(jo.name.trim().toLowerCase(), jo.stallCategory);
+}
+for (const ao of Object.values(ARTS_OUTPUT_TYPES)) {
+  STATIC_CANONICAL_STALL_CATEGORIES.set(ao.name.trim().toLowerCase(), ao.stallCategory);
+}
+
+const REGISTERED_STALL_CATEGORY_CATALOG = new Map<string, StallCategory>();
+
+/** 由菜谱/工坊模块在加载时注册规范品名与品类映射（保持 farm -> recipes 无循环依赖）。 */
+export function registerStallCategoryCatalog(entries: Iterable<readonly [string, StallCategory]>): void {
+  for (const [name, cat] of entries) {
+    const raw = String(name || '').trim();
+    const k = raw.toLowerCase();
+    if (k && !RAW_PRODUCE_EXACT.has(raw)) REGISTERED_STALL_CATEGORY_CATALOG.set(k, cat);
+  }
+}
+
+/** 查询精确命中的规范目录品类（原始农牧 > 注册菜谱/工坊 > 特产/职业产出）；未命中返回 null。 */
+export function resolveCanonicalStallCategory(item: string): StallCategory | null {
+  const s = String(item || '').trim();
+  if (!s) return null;
+  if (RAW_PRODUCE_EXACT.has(s)) return 'produce';
+  const k = s.toLowerCase();
+  const reg = REGISTERED_STALL_CATEGORY_CATALOG.get(k);
+  if (reg) return reg;
+  return STATIC_CANONICAL_STALL_CATEGORIES.get(k) ?? null;
+}
+
+const COOKED_OR_WORKBENCH_DISH_RE = /汤|煲|锅|炖|炒|拌|烤|煎|炸|焖|涮|蒸|煮|烧|卤|酱|粥|面|粉|饺|包|饼|糕|酥|曲奇|蛋挞|布丁|奶茶|拿铁|果醋|润喉膏|蜡烛|熏香|香薰|便当|饭|披萨|三明治|沙拉|手冲|冷萃|花茶|摆件|明信片|贴纸|书签|画册|影集|手账|胶片|拍立得|磁带|黑胶|唱片|羹|盅|渍|冰酿|豆浆|醪糟|灰豆子|千层酥|欧包|松饼|肉饼|瓜果盘|年鉴|素坯|葫芦坯|茶罐|试吃罐|拼盘|特调|讲稿|讲义|手册|样卷|样张|随访案|索引|菜单/;
+const NON_FOOD_CRAFT_EXCLUDE_RE = /茶盏|茶杯|茶具|茶席|钱包|背包|帆布包|素坯|葫芦坯|精拌料|堆肥|饲料|菜单|茶单/;
+
+/** 识别商品名是否属于农牧生鲜产物，避免未传 fresh_veg 时误落入 craft 手作文创。 */
+export function isProduceItemName(item: string): boolean {
+  const s = String(item || '').trim();
+  if (!s) return false;
+  if (RAW_PRODUCE_EXACT.has(s)) return true;
+  const canonical = resolveCanonicalStallCategory(s);
+  if (canonical) return canonical === 'produce';
+  if (COOKED_OR_WORKBENCH_DISH_RE.test(s)) return false;
+  if (/(?:鸡蛋|鸭蛋|鹅蛋|鸽蛋|鹌鹑蛋|牛奶|羊奶|土鸡肉|鲜鱼|鲈鱼|鲫鱼|青虾|黄颡鱼|青鱼|鳜鱼)$/.test(s)) {
+    return true;
+  }
+  return SEEDS.some((sd) => s.includes(sd.name) || sd.aliases.some((al) => al.length >= 2 && s.includes(al)));
+}
+
+export function inferStallCategory(item: string, freshVeg: boolean, explicit?: unknown): StallCategory {
+  const s = String(item || '').trim();
+  const canonical = resolveCanonicalStallCategory(s);
+  if (canonical) return canonical;
+
+  const valid = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
+  if (typeof explicit === 'string' && valid.has(explicit as StallCategory)) {
+    const expCat = explicit as StallCategory;
+    if (expCat === 'craft' && isProduceItemName(s)) return 'produce';
+    return expCat;
+  }
+  if (freshVeg) return 'produce';
+  if (/磁带|八音盒|谱集|弹唱|EP|母带|黑胶|唱片|原声|总谱|精选碟/.test(s)) return 'music_media';
+  if (/贴纸|团扇|折扇|书签礼盒|漫画|插画志|水墨|横披|册页|油画|立轴|画集|手绘明信片|微喷版画/.test(s)) return 'art_print';
+  if (/摄影|胶片|明信片|画册|照片|拍立得|风景照|银盐|冲印|航拍|底片|印样|蓝晒/.test(s)) return 'photo';
+  if (/书|册|诗|随笔|攻略|故事|手抄|文集|杂志|小报|手账|日记本|散文|小说|书签|诗签|年鉴|讲义|讲稿|随访案|教案|卷宗|索引|札记|样卷|样张|规划册|设计单|欢迎手卡|茶单|书样/.test(s)) return 'writing';
+  if (isProduceItemName(s)) return 'produce';
+  if (!NON_FOOD_CRAFT_EXCLUDE_RE.test(s) && /面|饭|菜|糕|饼|汤|茶|酱|卤|粥|包|饺|点心|甜|薯|栗|糖|饮|便当|烤|锅|炒|拌|奶茶|咖啡|汁|馍|粉|酿|煮|炖|蒸|煎|炸|焖|涮|煲|羹|盅|渍|冰酿|蛋|奶|牛腩|牛肉|羊肉|五花|鸡肉|鸭胸|鲜鱼|鳜鱼|菱角|豆浆|醪糟|灰豆子|果醋|润喉膏|拿铁|曲奇|果干|千层酥|酥点|松饼|肉饼|瓜果盘|特调|巢蜜/.test(s)) {
+    return 'food';
+  }
+  return 'craft';
+}
+
+export interface StallPlanResult {
+  ok: boolean;
+  reason?: string;
+  category: StallCategory;
+  freshVeg: boolean;
+  explicitCategory: boolean;
+  cashCost: number;
+  cookedUsed: number;
+  workOutputUsed: number;
+  specialtyUsed: number;
+  pantryUsed: number;
+  pantryIngredientIds?: string[];
+  pantrySources: string[];
+  pantryUnitCostSum: number;
+  energyCost: number;
+  breakdown: string;
+  breakEvenPrice: number;
+}
+
+function countMatchingFinishedGoods(
+  state: FarmHostState,
+  itemName: string,
+): { workOutAvail: number; specAvail: number; blockedReason?: string } {
+  const q = String(itemName || '').trim();
+  if (!q) return { workOutAvail: 0, specAvail: 0 };
+  const matchName = (name: string) => name === q || name.includes(q) || q.includes(name);
+  let workOutAvail = 0;
+  let lockedMatch = false;
+  let nonResellMatch = false;
+  for (const w of state.workOutputs ?? []) {
+    if ((w.count ?? 0) > 0 && matchName(w.name)) {
+      if (w.lockedInCabinet) { lockedMatch = true; continue; }
+      if (w.nonResellable) { nonResellMatch = true; continue; }
+      workOutAvail += w.count;
+    }
+  }
+  let specAvail = 0;
+  for (const sp of state.specialties ?? []) {
+    if ((sp.charges ?? 0) > 0 && matchName(sp.name)) {
+      if (sp.nonResellable) { nonResellMatch = true; continue; }
+      specAvail += sp.charges;
+    }
+  }
+  for (const pan of state.pantry ?? []) {
+    if (pan.qty > 0 && matchName(pan.name) && pan.nonResellable) {
+      nonResellMatch = true;
+    }
+  }
+  if (workOutAvail === 0 && specAvail === 0 && nonResellMatch) {
+    return {
+      workOutAvail: 0,
+      specAvail: 0,
+      blockedReason: `「${q}」是动用过零花钱额度购入的旅途小额手信（已标记 nonResellable），仅供自用或摆入荣誉展示柜，严禁上架鱼市街摆摊转卖。`,
+    };
+  }
+  if (workOutAvail === 0 && specAvail === 0 && lockedMatch) {
+    return {
+      workOutAvail: 0,
+      specAvail: 0,
+      blockedReason: `「${q}」已陈列在客厅荣誉展示柜（lockedInCabinet），请先从展柜取下后再考虑处置。`,
+    };
+  }
+  return { workOutAvail, specAvail };
+}
+
+export function evaluateStallPlan(
+  state: FarmHostState,
+  opts: {
+    item: string;
+    price: number;
+    stock: number;
+    freshVeg: boolean;
+    category?: unknown;
+    usePantry?: boolean;
+  },
+): StallPlanResult {
+  const validCats = new Set<StallCategory>(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
+  const explicitCategory = typeof opts.category === 'string' && validCats.has(opts.category as StallCategory);
+  const category = inferStallCategory(opts.item, opts.freshVeg, opts.category);
+  const freshVeg = opts.freshVeg || category === 'produce';
+  const price = Math.max(1, Math.round(Number(opts.price) || 1));
+  const stock = Math.max(1, Math.round(Number(opts.stock) || 1));
+  const usePantry = opts.usePantry !== false;
+  const gear = Array.isArray(state.gear) ? state.gear : [];
+  const skills = state.skills ?? {};
+  const certs = state.job?.certs ?? [];
+  const homeTier = state.home?.tier ?? 'urban-village';
+
+  const fail = (reason: string, energyCost = 0): StallPlanResult => ({
+    ok: false,
+    reason,
+    category,
+    freshVeg,
+    explicitCategory,
+    cashCost: 0,
+    cookedUsed: 0,
+    workOutputUsed: 0,
+    specialtyUsed: 0,
+    pantryUsed: 0,
+    pantrySources: [],
+    pantryUnitCostSum: 0,
+    energyCost,
+    breakdown: reason,
+    breakEvenPrice: price,
+  });
+
+  let cashCost = 0;
+  let cookedUsed = 0;
+  let workOutputUsed = 0;
+  let specialtyUsed = 0;
+  let pantryUsed = 0;
+  let pantryIngredientIds: string[] | undefined;
+  let energyCost = 0;
+  let breakdown = '';
+
+  const invCounts = usePantry ? countMatchingFinishedGoods(state, opts.item) : { workOutAvail: 0, specAvail: 0 };
+  if (invCounts.blockedReason) {
+    return fail(invCounts.blockedReason, 0);
+  }
+  const checkNonResell = countMatchingFinishedGoods(state, opts.item);
+  if (checkNonResell.blockedReason) {
+    return fail(checkNonResell.blockedReason, 0);
+  }
+  const takeFinished = (needed: number): number => {
+    if (needed <= 0) return 0;
+    const takeW = Math.min(needed, invCounts.workOutAvail);
+    const takeS = Math.min(needed - takeW, invCounts.specAvail);
+    workOutputUsed += takeW;
+    specialtyUsed += takeS;
+    return takeW + takeS;
+  };
+  const invSegText = (): string[] => {
+    const out: string[] = [];
+    if (workOutputUsed > 0) out.push(`工坊作品仓成品 ${workOutputUsed} 份`);
+    if (specialtyUsed > 0) out.push(`随身特产库存 ${specialtyUsed} 份`);
+    return out;
+  };
+
+  if (category === 'produce') {
+    energyCost = Math.min(12, 3 + Math.ceil(stock / 2));
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const specificId = inferSpecificIngredientId(opts.item);
+    if (specificId) pantryIngredientIds = [specificId];
+    const homeAvail = rem > 0 && usePantry
+      ? pantryCount(state.pantry, {
+          homeOnly: true,
+          edibleOnly: true,
+          ...(specificId ? { ingredientIds: [specificId] } : {}),
+        })
+      : 0;
+    const packFee = 3;
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（打包保鲜 2 元）`;
+    } else if (homeAvail >= rem) {
+      pantryUsed = rem;
+      cashCost = packFee;
+      const segs = [...invSegText(), `消耗自产${specificId ? `「${opts.item}」` : '农牧货'} ${rem} 份`, `打包保鲜费 ${packFee} 元`];
+      breakdown = segs.join(' + ');
+    } else if (explicitCategory || price > 20) {
+      return fail(
+        specificId
+          ? `自产鲜蔬储备不足（家里自产「${opts.item}」对应存货只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份，不会拿其他蔬菜顶数）。先用 life_farm / life_ranch 收成对应货品或调低份数再摆摊吧。`
+          : `自产鲜蔬储备不足（家里储物篮里自己种养的只有 ${homeAvail} 份，摆 ${stock} 份还差 ${rem - homeAvail} 份）。先用 life_farm / life_ranch 收成或从面板打理再摆摊吧。`,
+        energyCost,
+      );
+    } else {
+      const fromHome = homeAvail;
+      const buyNeed = rem - fromHome;
+      const wholesalePer = Math.max(2, Math.ceil(price * 0.6));
+      pantryUsed = fromHome;
+      cashCost = packFee + buyNeed * wholesalePer;
+      breakdown = fromHome > 0 || finishedUsed > 0
+        ? [...invSegText(), ...(fromHome > 0 ? [`自产${specificId ? `「${opts.item}」` : '农牧货'} ${fromHome} 份`] : []), `早市现批 ${buyNeed} 份(${buyNeed * wholesalePer}元)`, `打包 ${packFee} 元`].join(' + ')
+        : `暂无自产${specificId ? `「${opts.item}」` : ''}囤货，按早市现批进货 ${buyNeed} 份(${buyNeed * wholesalePer}元) + 打包 ${packFee} 元（自己种养卖只用 3 元打包费）`;
+    }
+  } else if (category === 'food') {
+    const specificFoodIng = inferSpecificIngredientId(opts.item);
+    if (specificFoodIng) pantryIngredientIds = [specificFoodIng];
+    energyCost = Math.min(18, 4 + stock);
+    const hasChef = certs.includes('厨师证');
+    const cookExp = Number(skills.cooking ?? 0);
+    const hasOven = gear.includes('oven');
+    const hasKitchen = homeTier !== 'urban-village';
+    const cookedAvail = usePantry ? cookedDishCount(state.cookedDishes) : 0;
+    cookedUsed = Math.min(stock, cookedAvail);
+    const finishedUsed = takeFinished(stock - cookedUsed);
+    const remNeed = stock - cookedUsed - finishedUsed;
+
+    if (remNeed > 0 && price > 25 && !hasChef && cookExp < 10 && !hasOven && !hasKitchen) {
+      return fail(
+        `想现做 ${price} 元一盘的进阶/私房料理，需要先满足之一：考取「厨师证」、烹饪熟练度达到 10、添置「家用小烤箱」，或搬出城中村拥有独立厨房（若先把菜做进成品格则不限）。`,
+        energyCost,
+      );
+    }
+    const avail = remNeed > 0 && usePantry ? pantryCount(state.pantry, { edibleOnly: true }) : 0;
+    const fromPantry = Math.min(remNeed, avail);
+    const buyNeed = remNeed - fromPantry;
+    const fuelPer = price <= 5 ? Math.min(3, Math.max(1, Math.ceil(price * 0.45))) : 3;
+    const marketPer = price <= 5
+      ? Math.max(1, Math.ceil(price * 0.45))
+      : Math.max(2, Math.ceil(price * (hasChef ? 0.28 : 0.38)));
+    pantryUsed = fromPantry;
+    const cookedPackFee = (cookedUsed + finishedUsed) > 0 ? 2 : 0;
+    cashCost = cookedPackFee + fromPantry * fuelPer + buyNeed * marketPer;
+    const segs: string[] = [];
+    if (cookedUsed > 0) segs.push(`用已做好的成品菜 ${cookedUsed} 份`);
+    segs.push(...invSegText());
+    if (cookedPackFee > 0) segs[segs.length - 1] += `(打包保鲜 ${cookedPackFee}元)`;
+    if (fromPantry > 0) segs.push(`用储物篮鲜蔬 ${fromPantry} 份(油盐燃料 ${fromPantry * fuelPer}元)`);
+    if (buyNeed > 0) segs.push(`早市现买原料 ${buyNeed} 份(${buyNeed * marketPer}元)`);
+    breakdown = segs.join(' + ');
+  } else if (category === 'writing') {
+    energyCost = Math.min(22, 6 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const writeExp = Number(skills.writing ?? 0);
+    const hasComputer = gear.includes('computer');
+    if (rem > 0 && price > 25 && state.knowledge < 15 && writeExp < 10 && !hasComputer) {
+      return fail(
+        `定价超过 25 元的写作/出版物需要一定积累（见识达到 15、文字熟练度达到 10 或自备「二手笔记本电脑」任一即可）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（装袋摆摊底费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const paperBase = hasComputer ? 3 : (price <= 10 ? 3 : 8);
+      const printPer = Math.max(1, price <= 5 ? Math.ceil(price * 0.4) : Math.ceil(price * (writeExp >= 25 ? 0.25 : 0.30)));
+      cashCost = invFee + paperBase + rem * printPer;
+      breakdown = [
+        ...invSegText(),
+        `纸笔排版底费 ${paperBase} 元${hasComputer ? '(电脑减免)' : ''} + 印刷装帧 ${rem}×${printPer}=${rem * printPer} 元`,
+      ].join(' + ');
+    }
+  } else if (category === 'craft') {
+    energyCost = Math.min(20, 5 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const craftExp = Number(skills.craft ?? 0);
+    const hasSewing = gear.includes('sewing');
+    if (rem > 0 && price > 25 && craftExp < 5 && !hasSewing) {
+      return fail(
+        `定价超过 25 元的精致手作需要「手作熟练度 ≥ 5」或添置「老式缝纫机」（做两次 miniature/craft_shop 或上一次手工课就能达到）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（礼袋包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const matPer = Math.max(1, Math.ceil(price * (craftExp >= 20 || hasSewing ? 0.30 : 0.38)));
+      cashCost = invFee + rem * matPer;
+      breakdown = [...invSegText(), `手作耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
+    }
+  } else if (category === 'music_media') {
+    energyCost = Math.min(18, 5 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const artsExp = Number(skills.arts ?? 0);
+    const hasMusicGear = ['vocal_rig', 'piano_stage', 'guitar_amp', 'percussion_strings'].some((g) => gear.includes(g));
+    if (rem > 0 && price > 25 && artsExp < 5 && !hasMusicGear) {
+      return fail(
+        `定价超过 25 元的音像曲谱现制需要「文化艺术熟练度 ≥ 5」或自备任一音乐装备（或在声乐录编台做好成品再摆摊）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（音像封套包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const matPer = Math.max(1, Math.ceil(price * (artsExp >= 20 || hasMusicGear ? 0.28 : 0.34)));
+      cashCost = invFee + rem * matPer;
+      breakdown = [...invSegText(), `母带压盘纸墨 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
+    }
+  } else if (category === 'art_print') {
+    energyCost = Math.min(18, 5 + stock * 2);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const artsExp = Number(skills.arts ?? 0);
+    const hasArtGear = ['drawing_tablet', 'easel_oil', 'calligraphy_desk', 'computer'].some((g) => gear.includes(g));
+    if (rem > 0 && price > 25 && artsExp < 5 && !hasArtGear) {
+      return fail(
+        `定价超过 25 元的画作印品现制需要「文化艺术熟练度 ≥ 5」或自备任一美术装备（或在丹青画案做好成品再摆摊）。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（装裱袋包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const matPer = Math.max(1, Math.ceil(price * (artsExp >= 20 || hasArtGear ? 0.28 : 0.34)));
+      cashCost = invFee + rem * matPer;
+      breakdown = [...invSegText(), `纸墨装裱耗材 ${rem}×${matPer}=${rem * matPer} 元`].join(' + ');
+    }
+  } else {
+    energyCost = Math.min(16, 4 + stock);
+    const finishedUsed = takeFinished(stock);
+    const rem = stock - finishedUsed;
+    const photoExp = Number(skills.photo ?? 0);
+    const hasCam = gear.includes('camera');
+    if (rem > 0 && price > 15 && !hasCam && photoExp < 10) {
+      return fail(
+        `定价超过 15 元的影像周边需要「二手胶片微单」或「影像熟练度 ≥ 10」。`,
+        energyCost,
+      );
+    }
+    if (rem === 0) {
+      cashCost = 2;
+      breakdown = `${invSegText().join(' + ')}（护套包装费 2 元）`;
+    } else {
+      const invFee = finishedUsed > 0 ? 2 : 0;
+      const devBase = price <= 10 ? 3 : 6;
+      const printPer = Math.max(1, price <= 5 ? Math.ceil(price * 0.4) : Math.ceil(price * 0.30));
+      cashCost = invFee + devBase + rem * printPer;
+      breakdown = [...invSegText(), `冲扫整理底费 ${devBase} 元 + 相纸印制 ${rem}×${printPer}=${rem * printPer} 元`].join(' + ');
+    }
+  }
+
+  reconcileExternalCashMutation(state.money);
+  const availOwn = state.money.ownCash ?? state.money.cash;
+  if (availOwn < cashCost) {
+    return fail(
+      `摆摊备货需要 ${cashCost} 元本钱（${breakdown}，仅限自有资金 ownCash），当前自有资金只有 ${Math.round(availOwn)} 元，还差 ${cashCost - Math.round(availOwn)} 元。`,
+      energyCost,
+    );
+  }
+  if (state.vitals.energy < energyCost + 5) {
+    return fail(
+      `备货和支摊大约要耗 ${energyCost} 点精力，现在精力只有 ${Math.round(state.vitals.energy)} 点，先歇一歇或睡一觉再出摊吧。`,
+      energyCost,
+    );
+  }
+
+  return {
+    ok: true,
+    category,
+    freshVeg,
+    explicitCategory,
+    cashCost,
+    cookedUsed,
+    workOutputUsed,
+    specialtyUsed,
+    pantryUsed,
+    ...(pantryIngredientIds ? { pantryIngredientIds } : {}),
+    pantrySources: [],
+    pantryUnitCostSum: 0,
+    energyCost,
+    breakdown,
+    breakEvenPrice: Math.max(1, Math.ceil(cashCost / stock)),
+  };
+}

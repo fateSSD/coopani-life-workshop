@@ -1,0 +1,44 @@
+{
+  "recipes": [
+    {
+      "id": "gz_sour_soup_fish",
+      "kind": "dish",
+      "name": "凯里酸汤鱼",
+      "tier": "simple",
+      "ingredients": [
+        { "id": "gz_sour_soup", "qty": 1 },
+        { "id": "fresh_fish", "qty": 1 }
+      ],
+      "materialCostOwnCash": 8,
+      "baseSellPrice": 52,
+      "effects": { "hunger": 36, "cozy": 6, "pride": 2 },
+      "storyNote": "红酸汤滚起来再下鱼片，蘸水一碟，酸得开胃、辣得刚好。"
+    },
+    {
+      "id": "gz_maojian_tea_bag",
+      "kind": "workbench",
+      "name": "黔茶便携茶包",
+      "station": "tea",
+      "ingredients": [
+        { "id": "gz_duyun_tea", "qty": 1 }
+      ],
+      "materialCostOwnCash": 8,
+      "baseSellPrice": 54,
+      "effects": { "hunger": 0, "cozy": 5, "focus": 3 },
+      "itemEffect": {
+        "moodDelta": { "cozy": 5, "focus": 3 },
+        "portable": true,
+        "displayableInCabinet": false,
+        "buff": {
+          "buffId": "gz_maojian_tea",
+          "slot": "aroma_drink",
+          "durationHours": 24,
+          "summary": "高山毛尖清香：通识学识 +5%，日常负荷 -5%",
+          "modifiers": { "know_general": 0.05, "loadRelief": 0.05 }
+        }
+      },
+      "stallTrack": "food",
+      "storyNote": "茶饮焙香台手制的便携茶包，坐车赶路也能泡一杯。"
+    }
+  ]
+}

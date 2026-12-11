@@ -1,0 +1,41 @@
+{
+  "jobs": [
+    {
+      "id": "gz_sour_soup_cook",
+      "name": "酸汤鱼灶台厨工",
+      "domain": "cooking",
+      "tier": "odd",
+      "dailyPay": 128,
+      "materialCost": 8,
+      "load": 8,
+      "minutes": 210,
+      "place": "home",
+      "cityId": "guiyang"
+    },
+    {
+      "id": "gz_batik_tutor",
+      "name": "蜡染坊助教",
+      "domain": "craft",
+      "tier": "skilled",
+      "dailyPay": 195,
+      "materialCost": 18,
+      "load": 10,
+      "minutes": 270,
+      "place": "home",
+      "cityId": "guiyang",
+      "knowledgeReq": { "craft": 20 }
+    },
+    {
+      "id": "gz_tea_picker",
+      "name": "茶园采茶帮工",
+      "domain": "labor",
+      "tier": "odd",
+      "dailyPay": 108,
+      "materialCost": 4,
+      "load": 9,
+      "minutes": 180,
+      "place": "home",
+      "cityId": "guiyang"
+    }
+  ]
+}

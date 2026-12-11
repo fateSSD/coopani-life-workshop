@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "modId": "sample_guiyang_pack",
+  "name": "黔中山城风物包",
+  "version": "1.0.0",
+  "author": "鱼玄机的家长",
+  "description": "新增贵阳主城风物、酸汤与蜡染相关职业、黔味家常菜、苗侗家具与手记照片。",
+  "minCoreVersion": "2.2.0",
+  "tags": ["city", "job", "recipe", "furniture", "photo"],
+  "tokenImpact": 0
+}

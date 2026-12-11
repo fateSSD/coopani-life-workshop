@@ -1,0 +1,26 @@
+{
+  "furniture": [
+    {
+      "id": "gz_batik_wall",
+      "room": "bedroom",
+      "slot": "decor",
+      "name": "苗家蜡染挂布",
+      "tier": "advanced",
+      "price": 380,
+      "comfort": 10,
+      "effectText": "蓝白冰纹挂在墙上，睡前看一眼心里就静下来（心情恢复 +6%）",
+      "bonuses": { "moodRecoveryBonus": 0.06 }
+    },
+    {
+      "id": "gz_fir_table",
+      "room": "living_room",
+      "slot": "furniture",
+      "name": "侗族杉木矮桌",
+      "tier": "basic",
+      "price": 460,
+      "comfort": 8,
+      "effectText": "杉木自带清香，坐矮凳围桌吃饭最松快（居家衰减 -4%）",
+      "bonuses": { "decayRelief": 0.04 }
+    }
+  ]
+}

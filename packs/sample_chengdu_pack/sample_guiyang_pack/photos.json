@@ -1,0 +1,24 @@
+{
+  "photos": [
+    {
+      "id": "gz_jiaxiu_night",
+      "title": "甲秀楼入夜",
+      "takenDate": "2026-12-11",
+      "cityTag": "贵阳",
+      "sceneTag": "南明河畔",
+      "caption": "浮玉桥的灯影落在水面上，风一吹就碎成一片金",
+      "storyText": "沿着南明河慢慢走，甲秀楼的飞檐亮起来，对岸有人吹口琴，站了一会儿才想起该回家。",
+      "moodHint": { "cozy": 3, "focus": 1 }
+    },
+    {
+      "id": "gz_qingyan_rain",
+      "title": "青岩古镇的雨天",
+      "takenDate": "2026-12-09",
+      "cityTag": "贵阳",
+      "sceneTag": "青岩古镇",
+      "caption": "雨落在青石板上，城门洞里的玫瑰糖摊子冒着热气",
+      "storyText": "撑伞走过整条石板街，买了块刚出锅的状元蹄，油纸包着，一路香到巷子口。",
+      "moodHint": { "cozy": 2, "gloom": 1 }
+    }
+  ]
+}

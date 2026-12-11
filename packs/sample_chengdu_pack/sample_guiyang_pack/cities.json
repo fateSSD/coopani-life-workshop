@@ -1,0 +1,89 @@
+{
+  "cities": [
+    {
+      "id": "guiyang",
+      "name": "贵阳",
+      "archetype": "mountain",
+      "climateBand": "subtropical",
+      "intro": "四面环山的小盆地，夏天雨多凉爽，黔灵山的猴子比人还横。南明河边甲秀楼灯火一亮，街角酸汤鱼的香气就漫过半条街。",
+      "streets": [
+        {
+          "name": "青岩古镇",
+          "desc": "青石板被雨洗得发亮，玫瑰糖和状元蹄的摊子挤在城门洞里",
+          "mods": { "fun": 8, "know": 6, "clean": 4 }
+        },
+        {
+          "name": "黔灵山公园",
+          "desc": "石阶一路往上，林子里猕猴成群，山顶看下去整座城都在雾里",
+          "mods": { "fit": 10, "know": 6, "fun": 4 }
+        },
+        {
+          "name": "二七路小吃街",
+          "desc": "入夜才热闹，烤串、丝娃娃、恋爱豆腐果一溜排开，油锅声不断",
+          "mods": { "food": 10, "fun": 6, "social": 4 }
+        },
+        {
+          "name": "甲秀楼·南明河畔",
+          "desc": "浮玉桥横在水面上，入夜灯影落在河里，散步的人走得很慢",
+          "mods": { "social": 6, "fun": 6, "know": 4 }
+        }
+      ],
+      "specialties": [
+        {
+          "id": "gz_sour_soup",
+          "name": "凯里红酸汤底料",
+          "category": "pantry_dry",
+          "price": 20,
+          "useMode": "pantry",
+          "pantryId": "gz_sour_soup",
+          "pantryKind": "herb",
+          "charges": 2,
+          "stallCategory": "produce",
+          "note": "番茄和米汤自然发酵的红酸汤，煮鱼煮粉都开胃，是黔味的底子。"
+        },
+        {
+          "id": "gz_duyun_tea",
+          "name": "都匀毛尖茶包",
+          "category": "tea_drink",
+          "price": 26,
+          "useMode": "snack_or_pantry",
+          "pantryId": "gz_duyun_tea",
+          "pantryKind": "herb",
+          "funGain": 8,
+          "charges": 2,
+          "stallCategory": "food",
+          "note": "贵州名茶，清香回甘；可直接泡饮，也能进茶饮焙香台做便携茶包。"
+        },
+        {
+          "id": "gz_batik_cloth",
+          "name": "苗族蜡染方巾",
+          "category": "craft_mat",
+          "price": 34,
+          "useMode": "pantry",
+          "pantryId": "gz_batik_cloth",
+          "pantryKind": "craft_mat",
+          "knowFirst": 1,
+          "stallCategory": "craft",
+          "note": "蓝靛点蜡的苗家蜡染，冰纹每一块都不一样；首次入手可长一分器物见识。"
+        },
+        {
+          "id": "gz_rose_candy",
+          "name": "青岩玫瑰糖",
+          "category": "snack",
+          "price": 16,
+          "useMode": "snack",
+          "foodGain": 10,
+          "funGain": 4,
+          "charges": 2,
+          "stallCategory": "food",
+          "note": "青岩古镇的老手艺，玫瑰花瓣裹进麦芽糖里，甜里带一点花香。"
+        }
+      ],
+      "rules": [
+        "山城雨多，出门常备一把伞",
+        "酸汤要滚，蘸水要辣，待客先盛一碗饭",
+        "来了就是客，坐下先喝口茶再说话"
+      ]
+    }
+  ]
+}
